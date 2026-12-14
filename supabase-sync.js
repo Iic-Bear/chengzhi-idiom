@@ -277,13 +277,16 @@ async function loadCloudData() {
   if (!pErr && progressData && progressData.length > 0) {
     const cloudIds = progressData.map(r => r.idiom_id);
     const localProgress = JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
-    // 保护：云端条数 ≥ 本地条数 才覆写
-    if (cloudIds.length >= localProgress.length) {
-      localStorage.setItem('riZhiLu_progress', JSON.stringify(cloudIds));
-      loadedCount += cloudIds.length;
-      console.log(`[Supabase] 恢复进度：${cloudIds.length} 条（本地 ${localProgress.length} 条）`);
+    // 同 ID 的重复历史进度先归一化，再比较真实成语数量，避免重复行虚增云端条数。
+    const normalizedCloud = typeof normalizeIdiomIndices === 'function' ? normalizeIdiomIndices(cloudIds) : cloudIds;
+    const normalizedLocal = typeof normalizeIdiomIndices === 'function' ? normalizeIdiomIndices(localProgress) : localProgress;
+    if (normalizedCloud.length >= normalizedLocal.length) {
+      localStorage.setItem('riZhiLu_progress', JSON.stringify(normalizedCloud));
+      if (typeof state !== 'undefined') state.done = normalizedCloud.slice();
+      loadedCount += normalizedCloud.length;
+      console.log(`[Supabase] 恢复进度：${normalizedCloud.length} 条（本地 ${normalizedLocal.length} 条）`);
     } else {
-      console.log('[Supabase] 跳过进度恢复：云端 ' + cloudIds.length + ' 条 < 本地 ' + localProgress.length + ' 条');
+      console.log('[Supabase] 跳过进度恢复：云端 ' + normalizedCloud.length + ' 条 < 本地 ' + normalizedLocal.length + ' 条');
     }
   }
 
@@ -356,6 +359,9 @@ async function loadCloudData() {
     }
   });
 
+  // 设置项可能带回旧版重复下标（ignoredIndices/shuffleQueue/favorites），统一迁移。
+  if (typeof migrateDuplicateIdiomRecords === 'function') migrateDuplicateIdiomRecords();
+  if (typeof updateProgress === 'function') updateProgress();
   console.log('[Supabase] 云端恢复完成，共恢复 ' + loadedCount + ' 条数据');
   return loadedCount;
 }
