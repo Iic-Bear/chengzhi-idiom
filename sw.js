@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rizhi-v11';
+const CACHE_NAME = 'rizhi-v12';
 const ASSETS = [
   './index.html',
   './manifest.json',
@@ -15,6 +15,22 @@ const ASSETS = [
   './chengyu-data-8.js',
   './chengyu-data-9.js',
   './chengyu-data-10.js',
+  './sfx/entry.wav',
+  './sfx/album.wav',
+  './sfx/deck.wav',
+  './sfx/nav.wav',
+  './sfx/cardtap.wav',
+  './sfx/hint.wav',
+  './sfx/correct.wav',
+  './sfx/fail.wav',
+  './sfx/fav.wav',
+  './sfx/dull.wav',
+  './sfx/book.wav',
+  './sfx/empty_review.wav',
+  './sfx/fav_book.wav',
+  './sfx/flip.wav',
+  './sfx/stamp.wav',
+  './sfx/soft.wav',
 ];
 
 // Install: cache core assets
