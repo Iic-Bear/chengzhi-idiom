@@ -30,6 +30,7 @@
 <!-- 字体样式异步加载；仅缓存命中时启用，optional 再兜底，避免冷启动晚到跳变。 -->
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400..900&family=Noto+Sans+SC:wght@400..700&display=optional" media="print" onload="if(performance.now()<300)this.media='all'">
 <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400..900&family=Noto+Sans+SC:wght@400..700&display=optional"></noscript>
+<link rel="stylesheet" href="detail-serif.css">
 <style>
   :root {
     --manila: #F2E8D5; --manila-dk: #E8D9BC; --manila-lt: #FAF4E8;
@@ -38,6 +39,7 @@
     --shadow: 6px 6px 0px #1A1209; --shadow-sm: 3px 3px 0px #1A1209;
     --font-title: 'Noto Serif SC', 'STSong', serif;
     --font-body: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --font-detail-serif: 'Chengzhi Detail Serif', 'STSong', 'Songti SC', 'SimSun', serif;
     --trans: 0.35s cubic-bezier(0.4, 0, 0.2, 1);
     /* 安全区域（刘海屏/Home Indicator） */
     --sat: env(safe-area-inset-top, 0px);
@@ -1133,17 +1135,18 @@
   }
   .section-block-head svg { flex-shrink: 0; }
   .section-block-body { background: var(--manila-lt); padding: 16px 18px; }
-  .section-block-body p { font-size: 14px; line-height: 2; color: var(--ink-mid); font-family: var(--font-title); margin-bottom: 10px; }
+  .section-block-body p { font-size: 14px; line-height: 2; color: var(--ink-mid); font-family: var(--font-detail-serif); font-weight: 400; margin-bottom: 10px; }
   .section-block-body p strong { color: var(--ink); font-weight: 700; }
   .section-block-body .quote {
     border-left: 4px solid var(--ink); padding-left: 12px; margin: 12px 0 0;
     font-size: 13px; color: var(--ink-light); font-style: italic; line-height: 1.8;
+    font-family: var(--font-detail-serif); font-weight: 400;
   }
   .story-paragraph { margin-bottom: 12px; line-height: 1.9; }
   .section-block-body blockquote {
     border-left: 4px solid var(--ink); padding-left: 14px; margin: 14px 0 0;
     font-size: 13px; color: var(--ink-light); font-style: italic; line-height: 1.9;
-    font-family: var(--font-body);
+    font-family: var(--font-detail-serif); font-weight: 400;
   }
   .tag-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
   .tag {
@@ -3712,11 +3715,7 @@ const SFX = (() => {
     try { localStorage.setItem('riZhiLu_sfxMuted', v ? '1' : '0'); } catch(e) {}
   }
   function playAsset(audio) {
-    if (getMuted()) return;
-    try {
-      audio.currentTime = 0;
-      audio.play().catch(function(){});
-    } catch(e) {}
+    playSound(audio);
   }
 
   // 三种纸张交互音效已离线归一化，避免不同设备/浏览器合成电平漂移
@@ -5225,24 +5224,60 @@ function renderReviewPreview() {
 }
 
 // 开始复习模式（使用缓存的列表，确保和封面一致）
-/* 音效按需加载：避免 16 个音频在首屏同时预取，点击时再读取缓存 */
+/* 音效延迟加载：首屏不抢占带宽，首屏完成后空闲预载；首次手势先预热高频点击声。 */
+const _soundAssets = [];
 function createSound(src) {
   const audio = new Audio();
   audio.preload = 'none';
   audio.src = src;
+  audio.__czPrepared = false;
+  _soundAssets.push(audio);
   return audio;
 }
+function prepareSound(audio) {
+  if (!audio || audio.__czPrepared) return;
+  audio.__czPrepared = true;
+  audio.preload = 'auto';
+  audio.load();
+}
+function playSound(audio) {
+  if (!audio || SFX.getMuted()) return;
+  prepareSound(audio);
+  try {
+    // readyState 为 0 时设置 currentTime 可能抛错并吞掉本次播放；未就绪时直接从起点播放。
+    if (audio.readyState >= 1) audio.currentTime = 0;
+    const pending = audio.play();
+    if (pending && pending.catch) pending.catch(function(){});
+  } catch(e) {}
+}
+function preloadSounds() {
+  _soundAssets.forEach(prepareSound);
+}
+(function setupSoundPreload() {
+  var idle = window.requestIdleCallback || function(cb) { return setTimeout(cb, 300); };
+  function schedulePreload() {
+    idle(function() { preloadSounds(); }, { timeout: 1200 });
+  }
+  if (document.readyState === 'complete') schedulePreload();
+  else window.addEventListener('load', schedulePreload, { once: true });
+
+  // 手指按下到 click 之间有数十毫秒，足够提前加载最高频的两种短音效。
+  function primeGestureSounds() {
+    _soundAssets.forEach(function(audio) {
+      if (/cardtap\.wav|nav\.wav$/i.test(audio.src)) prepareSound(audio);
+    });
+  }
+  window.addEventListener('pointerdown', primeGestureSounds, { capture: true, once: true, passive: true });
+  window.addEventListener('touchstart', primeGestureSounds, { once: true, passive: true });
+  window.addEventListener('keydown', primeGestureSounds, { capture: true, once: true });
+})();
 
 /* 入口音效 */
 const ENTRY_SOUND_SRC = 'sfx/entry.wav';
 const entrySound = createSound(ENTRY_SOUND_SRC);
 
 function playEntrySound() {
-  if (SFX.getMuted()) return;
-  try {
-    entrySound.currentTime = 0;
-    entrySound.play().catch(function(){});
-  } catch(e) {}
+  playSound(entrySound);
 }
 
 /* 卡册音效（独立资源，清脆版） */
@@ -5250,13 +5285,7 @@ const ALBUM_SOUND_SRC = 'sfx/album.wav';
 const albumSound = createSound(ALBUM_SOUND_SRC);
 
 function playAlbumSound() {
-  if (SFX.getMuted()) return;
-  try {
-    albumSound.currentTime = 0;
-    albumSound.play().catch(function(){});
-  } catch(e) {
-    console.error('[playAlbumSound] error:', e);
-  }
+  playSound(albumSound);
 }
 
 /* 卡片展开音效（倒书.mp3 base64 内嵌） */
@@ -5264,11 +5293,7 @@ const DECK_SOUND_SRC = 'sfx/deck.wav';
 const deckSound = createSound(DECK_SOUND_SRC);
 
 function playDeckSound() {
-  if (SFX.getMuted()) return;
-  try {
-    deckSound.currentTime = 0;
-    deckSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(deckSound);
 }
 
 /* 底部导航栏音效（底部栏点击.wav base64 内嵌） */
@@ -5276,11 +5301,7 @@ const NAV_SOUND_SRC = 'sfx/nav.wav';
 const navSound = createSound(NAV_SOUND_SRC);
 
 function playNavSound() {
-  if (SFX.getMuted()) return;
-  try {
-    navSound.currentTime = 0;
-    navSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(navSound);
 }
 
 /* 底部栏：先切页再播放音效；pointerup 响应 + click 键盘/兼容兜底。
@@ -5353,11 +5374,7 @@ const CARDTAP_SOUND_SRC = 'sfx/cardtap.wav';
 const cardTapSound = createSound(CARDTAP_SOUND_SRC);
 
 function playCardTapSound() {
-  if (SFX.getMuted()) return;
-  try {
-    cardTapSound.currentTime = 0;
-    cardTapSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(cardTapSound);
 }
 
 /* 提示音效（提示.wav base64 内嵌）*/
@@ -5365,11 +5382,7 @@ const HINT_SOUND_SRC = 'sfx/hint.wav';
 const hintSound = createSound(HINT_SOUND_SRC);
 
 function playHintSound() {
-  if (SFX.getMuted()) return;
-  try {
-    hintSound.currentTime = 0;
-    hintSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(hintSound);
 }
 
 /* 验证通过音效（验证通过.mp3 base64 内嵌）*/
@@ -5377,11 +5390,7 @@ const CORRECT_SOUND_SRC = 'sfx/correct.wav';
 const correctSound = createSound(CORRECT_SOUND_SRC);
 
 function playCorrectSound() {
-  if (SFX.getMuted()) return;
-  try {
-    correctSound.currentTime = 0;
-    correctSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(correctSound);
 }
 
 /* 验证通过中震 — 两段式确认感，180ms */
@@ -5399,11 +5408,7 @@ const FAIL_SOUND_SRC = 'sfx/fail.wav';
 const failSound = createSound(FAIL_SOUND_SRC);
 
 function playFailSound() {
-  if (SFX.getMuted()) return;
-  try {
-    failSound.currentTime = 0;
-    failSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(failSound);
 }
 
 /* 收藏音效（收藏.mp3 base64 内嵌）*/
@@ -5411,11 +5416,7 @@ const FAV_SOUND_SRC = 'sfx/fav.wav';
 const favSound = createSound(FAV_SOUND_SRC);
 
 function playFavSound() {
-  if (SFX.getMuted()) return;
-  try {
-    favSound.currentTime = 0;
-    favSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(favSound);
 }
 
 /* 揭示/拼音音效（沉闷.mp3 base64 内嵌）*/
@@ -5423,11 +5424,7 @@ const DULL_SOUND_SRC = 'sfx/dull.wav';
 const dullSound = createSound(DULL_SOUND_SRC);
 
 function playDullSound() {
-  if (SFX.getMuted()) return;
-  try {
-    dullSound.currentTime = 0;
-    dullSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(dullSound);
 }
 
 /* 收藏书脊点击音效（翻书粗糙.mp3 base64 内嵌）*/
@@ -5452,29 +5449,17 @@ const softSound = createSound(SOFT_SOUND_SRC);
 
 function playFavBookSound() {
   // 复合音效已离线混音并归一化，避免双音频叠加造成过响
-  if (SFX.getMuted()) return;
-  try {
-    favBookSound.currentTime = 0;
-    favBookSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(favBookSound);
 }
 
 /* ── 翻页音效（翻书粗糙.mp3，用于"下一张"按钮） ── */
 function playFlipPageSound() {
-  if (SFX.getMuted()) return;
-  try {
-    bookSound.currentTime = 0;
-    bookSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(bookSound);
 }
 
 /* ── 复习卡片为空音效（序列 01_3.mp3，用于无复习卡片时） ── */
 function playEmptyReviewSound() {
-  if (SFX.getMuted()) return;
-  try {
-    emptyReviewSound.currentTime = 0;
-    emptyReviewSound.play().catch(function(){});
-  } catch(e) {}
+  playSound(emptyReviewSound);
 }
 
 /* ── 统一响度：所有音效资产已归一化至约 -23 LUFS，峰值不高于 -2.5 dBFS ── */
@@ -6026,6 +6011,7 @@ function adjustReviewLimit(delta) { previewAdjustReview(delta); }
 // ── 音效开关 ──
 function toggleSfx(on) {
   SFX.setMuted(!on);
+  if (on) preloadSounds();
   SFX.flip(); // 试听翻页
   document.getElementById('sfx-toggle-text').textContent = on ? '已开启' : '已关闭';
 }
@@ -7081,6 +7067,8 @@ function showFailPinyin(idiom) {
 function syncStickyPinyinBubbles() {
   const grid = document.getElementById('char-card-grid');
   if (!grid || !grid.classList.contains('active')) return;
+  // 只有同题连续失败两次、教学拼音已启用时才同步；普通填卡不得创建拼音。
+  if ((_failStreak['L' + state.current] || 0) < 2) return;
   const idiom = IDIOMS[state.current];
   if (!idiom || !idiom.chars) return;
   const pyArr = String(idiom.pinyin || '').trim().split(/\s+/);

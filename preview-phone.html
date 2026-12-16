@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <title>📱 手机预览调试器 — 成知·成语卡</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -87,9 +88,15 @@
 <body>
 
 <h1>📱 手机预览调试器</h1>
-<p class="subtitle">对照参考手机排版，调整字卡样式。仅用于调试，不影响成品。</p>
+<p class="subtitle">默认加载云端正式版，可选择本地最新版对照调试。仅用于预览，不影响成品。</p>
 
 <div class="controls">
+  <select id="source-select" onchange="setSource(this.value)" title="选择预览版本" aria-label="选择预览版本">
+    <option value="cloud">云端正式版</option>
+    <option value="local">本地最新版</option>
+  </select>
+  <button onclick="reloadScreens()" title="重新加载当前预览版本">↻ 刷新预览</button>
+  <span style="color:#555;line-height:32px;">|</span>
   <button onclick="setPreset('iphone-15-pro')" class="active" id="btn-iphone-15-pro">iPhone 15 Pro</button>
   <button onclick="triggerGuidePreview()" title="强制触发复习入口引导动画">🎬 复习引导预览</button>
   <button onclick="triggerLearnGuidePreview()" title="强制触发学习入口引导动画">📚 学习引导预览</button>
@@ -114,7 +121,7 @@
     <div class="phone-frame iphone-15-pro" id="phone1">
       <div class="phone-notch"></div>
       <div class="phone-screen">
-        <iframe id="screen1" src="index.html"></iframe>
+        <iframe id="screen1" src="https://iic-bear.github.io/chengzhi-idiom/" title="成知云端正式版预览" loading="eager"></iframe>
       </div>
       <div class="phone-home-bar"></div>
     </div>
@@ -126,7 +133,7 @@
     <div class="phone-frame iphone-se" id="phone2">
       <div class="phone-notch"></div>
       <div class="phone-screen">
-        <iframe id="screen2" src="index.html"></iframe>
+        <iframe id="screen2" src="https://iic-bear.github.io/chengzhi-idiom/" title="成知云端正式版对比预览" loading="lazy"></iframe>
       </div>
       <div class="phone-home-bar"></div>
     </div>
@@ -142,8 +149,44 @@ const PRESETS = {
   'android':       { w: 360, h: 800, label: 'Android 360×800' },
 };
 
+const PREVIEW_SOURCES = {
+  cloud: {
+    url: 'https://iic-bear.github.io/chengzhi-idiom/',
+    label: '云端正式版'
+  },
+  local: {
+    url: 'index.html',
+    label: '本地最新版'
+  }
+};
+
+let currentSource = 'cloud';
 let secondPreset = 'iphone-se';
 let showSecond = false;
+
+function getPreviewUrl() {
+  const base = PREVIEW_SOURCES[currentSource].url;
+  return currentSource === 'local' ? base + '?preview=' + Date.now() : base;
+}
+
+function reloadScreens() {
+  const url = getPreviewUrl();
+  const label = PREVIEW_SOURCES[currentSource].label;
+  const screen1 = document.getElementById('screen1');
+  screen1.title = '成知' + label + '预览';
+  screen1.src = url;
+  if (showSecond) {
+    const screen2 = document.getElementById('screen2');
+    screen2.title = '成知' + label + '对比预览';
+    screen2.src = url;
+  }
+}
+
+function setSource(source) {
+  if (!PREVIEW_SOURCES[source]) return;
+  currentSource = source;
+  reloadScreens();
+}
 
 function setPreset(key) {
   const p = PRESETS[key];
@@ -158,8 +201,7 @@ function setPreset(key) {
   document.querySelectorAll('.controls button').forEach(b => b.classList.remove('active'));
   const btn = document.getElementById('btn-' + key);
   if (btn) btn.classList.add('active');
-  // 刷新 iframe
-  document.getElementById('screen1').src = 'index.html';
+  // 仅切换尺寸，不刷新页面，保留当前操作状态
 }
 
 function autoScale(frame, height) {
@@ -187,7 +229,7 @@ function setSecondPreset(key) {
   frame.className = 'phone-frame ' + key;
   autoScale(frame, p.h);
   document.getElementById('label2').innerHTML = `<strong>${p.w} × ${p.h}</strong> — ${p.label}`;
-  document.getElementById('screen2').src = 'index.html';
+  if (showSecond) document.getElementById('screen2').title = '成知' + PREVIEW_SOURCES[currentSource].label + '对比预览';
 }
 
 // 窗口大小变化时重新计算缩放

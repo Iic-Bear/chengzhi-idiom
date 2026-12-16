@@ -1,7 +1,8 @@
-const CACHE_NAME = 'rizhi-v12';
+const CACHE_NAME = 'rizhi-v13';
 const ASSETS = [
   './index.html',
   './manifest.json',
+  './detail-serif.css',
   './supabase-sync.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
