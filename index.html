@@ -8400,11 +8400,10 @@ function renderEbbPreview(){
         // 尝试获取 session：如果 Supabase 关闭了邮箱确认，注册后直接有 session
         var session = await window.SupabaseSync.getSession();
         if (session) {
-          // 注册即登录 → 给奖励 + 同步 + 关闭弹窗
+          // 注册即登录 → 清理账号残留、给奖励、同步、关闭弹窗
           window.toggleLoginDialog(false);
+          window.SupabaseSync.prepareNewAccount(session.user.id);
           giveFirstLoginBonus();
-          // 新用户首次注册，清除 localStorage 中可能残留的上一个用户的个人资料
-          localStorage.removeItem('riZhiLu_profile');
           // 保存本地数据到云（包括正确的 100 成知余额）
           await window.SupabaseSync.saveCloudData().catch(function(e){ console.warn('自动备份失败', e); });
           updateLoginUI();
@@ -8502,8 +8501,11 @@ function renderEbbPreview(){
       if (cloudProfile) {
         localStorage.setItem('riZhiLu_profile', JSON.stringify(cloudProfile));
       } else {
-        // 当前用户在云端没有资料 → 清空 localStorage 残留（上一个用户的数据）
-        localStorage.removeItem('riZhiLu_profile');
+        var localOwner = window.SupabaseSync.getLocalOwner ? window.SupabaseSync.getLocalOwner() : null;
+        if (localOwner && localOwner !== user.id) {
+          // 只有明确属于其他用户时才清空；老版本无归属标记的本地资料保留待补传。
+          localStorage.removeItem('riZhiLu_profile');
+        }
       }
       // 重新渲染界面（无论云端是否有资料）
       loadProfile();

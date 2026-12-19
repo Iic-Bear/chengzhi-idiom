@@ -7,7 +7,9 @@
 //  1. 登录/启动 → 先加载云端，再上传本地奖励与新增数据
 //  2. 云端加载失败 → 禁止自动上传，避免本地残留覆盖云端
 //  3. 个人资料、学习进度分别提供专用同步，保存资料不再触发全量覆盖
-//  4. 未登录状态 → 完全不影响本地使用
+//  4. 老版本无归属标记的本地数据优先保留并补传，避免升级时丢失
+//  5. 明确切换到另一位用户时，先清空上一位用户的本地数据
+//  6. 未登录状态 → 完全不影响本地使用
 //
 //  【错误处理】
 //  - 云端写入失败会向上抛出，不再静默伪装为成功
@@ -17,6 +19,39 @@
 // ---------- Supabase 项目配置 ----------
 const SUPABASE_URL = 'https://hycakfuryhapteopgmrk.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_aRDYTR62mRhi8NmVsj_FKA_vF84zFTO';
+
+// ---------- 本地数据归属 ----------
+// 用于区分“老版本遗留的本地数据”和“上一位登录用户的数据”。
+const SYNC_OWNER_KEY = 'riZhiLu_syncOwner';
+const USER_LOCAL_KEYS = [
+  'riZhiLu_progress',
+  'riZhiLu_reviewLog',
+  'riZhiLu_plan',
+  'riZhiLu_yueli',
+  'riZhiLu_favorites',
+  'riZhiLu_profile',
+  'riZhiLu_daily',
+  'riZhiLu_profileReward'
+];
+
+function getLocalOwner() {
+  return localStorage.getItem(SYNC_OWNER_KEY);
+}
+
+function markLocalOwner(userId) {
+  localStorage.setItem(SYNC_OWNER_KEY, userId);
+}
+
+function clearUserLocalData() {
+  USER_LOCAL_KEYS.forEach(key => localStorage.removeItem(key));
+}
+
+// 新注册账号：保留游客本地进度，但清除上一位已登录用户的数据。
+function prepareNewAccount(userId) {
+  const previousOwner = getLocalOwner();
+  if (previousOwner && previousOwner !== userId) clearUserLocalData();
+  localStorage.removeItem('riZhiLu_profile');
+}
 
 // ---------- 加载 Supabase JS SDK ----------
 // 使用 CDN 加载，确保每次都能拿到最新稳定版
@@ -299,37 +334,55 @@ async function saveCloudData() {
   if (errors.length) {
     throw new Error('云端同步失败：' + errors.join('；'));
   }
+  markLocalOwner(userId);
   console.log('[Supabase] 云端备份完成');
 }
 
 // ---------- 从云端下载数据（保护型覆写）----------
-//  调用时机：用户手动点击"从云端恢复"
+//  调用时机：登录成功、应用启动、用户手动“从云端恢复”
 //  保护逻辑：
-//    - 学习进度：云端条数 ≥ 本地条数 → 覆写
-//    - 其他设置：始终用云端版本（假设云端是最新设备）
+//    - 无归属标记：视为老版本遗留数据，云端缺失项也保留，随后自动补传
+//    - 明确切换用户：清空上一位用户数据，只使用当前账号云端数据
+//    - 同一用户：学习进度/复习日志合并保护，设置项以云端为准
 async function loadCloudData() {
   await initSupabase();
   const user = await getUser();
   if (!user) throw new Error('未登录，无法恢复');
 
   const userId = user.id;
+  const previousOwner = getLocalOwner();
+  const switchedUser = !!previousOwner && previousOwner !== userId;
   let loadedCount = 0;
 
-  // 1. 学习进度（保护型覆写）
+  // 先完成全部查询，再修改本地；任何一步失败都不破坏现有数据。
   const { data: progressData, error: pErr } = await _sbClient
     .from('user_progress')
     .select('idiom_id')
     .eq('user_id', userId);
-
   if (pErr) throw new Error(pErr.message || '学习进度加载失败');
 
+  const { data: reviewData, error: rErr } = await _sbClient
+    .from('user_review_log')
+    .select('*')
+    .eq('user_id', userId);
+  if (rErr) throw new Error(rErr.message || '复习日志加载失败');
+
+  const { data: settingsData, error: sErr } = await _sbClient
+    .from('user_settings')
+    .select('*')
+    .eq('user_id', userId);
+  if (sErr) throw new Error(sErr.message || '设置加载失败');
+
+  // 只有确认切换到另一位用户时，才清空本地残留。
+  if (switchedUser) clearUserLocalData();
+
+  // 1. 学习进度
   if (progressData && progressData.length > 0) {
     const cloudIds = progressData.map(r => r.idiom_id);
-    const localProgress = JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
-    // 同 ID 的重复历史进度先归一化，再比较真实成语数量，避免重复行虚增云端条数。
+    const localProgress = switchedUser ? [] : JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
     const normalizedCloud = typeof normalizeIdiomIndices === 'function' ? normalizeIdiomIndices(cloudIds) : cloudIds;
-    const normalizedLocal = typeof normalizeIdiomIndices === 'function' ? normalizeIdiomIndices(localProgress) : localProgress;
-    if (normalizedCloud.length >= normalizedLocal.length) {
+    const normalizedLocal = switchedUser ? [] : (typeof normalizeIdiomIndices === 'function' ? normalizeIdiomIndices(localProgress) : localProgress);
+    if (switchedUser || normalizedCloud.length >= normalizedLocal.length) {
       localStorage.setItem('riZhiLu_progress', JSON.stringify(normalizedCloud));
       if (typeof state !== 'undefined') state.done = normalizedCloud.slice();
       loadedCount += normalizedCloud.length;
@@ -339,53 +392,30 @@ async function loadCloudData() {
     }
   }
 
-  // 2. 复习日志（合并保护：云端为准，但本地独有条目保留、本地进度更靠前时保留本地）
-  const { data: reviewData, error: rErr } = await _sbClient
-    .from('user_review_log')
-    .select('*')
-    .eq('user_id', userId);
-
-  if (rErr) throw new Error(rErr.message || '复习日志加载失败');
-
+  // 2. 复习日志（同一用户合并保护；切换用户时只使用云端）
   if (reviewData && reviewData.length > 0) {
     const cloudLog = {};
     reviewData.forEach(r => {
       cloudLog[r.idiom_id] = {
-        // 写回本地真实字段名 firstLearn/lastReview（毫秒），与 index.html 调度逻辑一致
         firstLearn: r.first_learn_time ? Date.parse(r.first_learn_time) : Date.now(),
         lastReview: r.last_review_time ? Date.parse(r.last_review_time) : null,
         reviewCount: r.review_count || 0
       };
     });
-    // 合并保护：本地条目不能被云端旧数据冲掉
-    const localLog = JSON.parse(localStorage.getItem('riZhiLu_reviewLog') || '{}');
+    const localLog = switchedUser ? {} : JSON.parse(localStorage.getItem('riZhiLu_reviewLog') || '{}');
     Object.keys(localLog).forEach(k => {
       const l = localLog[k];
       if (!l) return;
       const c = cloudLog[k];
-      if (!c) {
-        // 云端没有（本地新学未上传）→ 保留本地
-        cloudLog[k] = l;
-      } else {
-        // 两边都有 → 保留复习进度更靠前的一方
-        const lc = l.reviewCount || 0, cc = c.reviewCount || 0;
-        if (lc > cc) cloudLog[k] = l;
-      }
+      if (!c) cloudLog[k] = l;
+      else if ((l.reviewCount || 0) > (c.reviewCount || 0)) cloudLog[k] = l;
     });
     localStorage.setItem('riZhiLu_reviewLog', JSON.stringify(cloudLog));
     loadedCount += Object.keys(cloudLog).length;
     console.log('[Supabase] 恢复复习日志（含合并保护）：' + Object.keys(cloudLog).length + ' 条');
   }
 
-  // 3. 设置项（始终用云端版本；未找到的 key 清空本地残留）
-  const { data: settingsData, error: sErr } = await _sbClient
-    .from('user_settings')
-    .select('*')
-    .eq('user_id', userId);
-
-  if (sErr) throw new Error(sErr.message || '设置加载失败');
-
-  // 用户专属设置键 → localStorage key 映射（用于清理上一个用户的残留数据）
+  // 3. 设置项
   const USER_SETTING_MAP = {
     plan:    'riZhiLu_plan',
     yueli:   'riZhiLu_yueli',
@@ -393,8 +423,7 @@ async function loadCloudData() {
     profile: 'riZhiLu_profile'
   };
   const foundKeys = {};
-
-  if (!sErr && settingsData && settingsData.length > 0) {
+  if (settingsData && settingsData.length > 0) {
     settingsData.forEach(row => {
       const localKey = USER_SETTING_MAP[row.setting_key];
       if (localKey) {
@@ -405,14 +434,9 @@ async function loadCloudData() {
     console.log('[Supabase] 恢复设置：' + settingsData.length + ' 项');
   }
 
-  // 清理：当前用户在云端没有的设置项 → 清空 localStorage（避免显示上一位用户的数据）
-  Object.keys(USER_SETTING_MAP).forEach(key => {
-    if (!foundKeys[key]) {
-      localStorage.removeItem(USER_SETTING_MAP[key]);
-    }
-  });
-
-  // 设置项可能带回旧版重复下标（ignoredIndices/shuffleQueue/favorites），统一迁移。
+  // 云端缺失项保留本地，稍后由 saveCloudData 补传；切换用户时已在上面清空。
+  // 老版本无归属标记时不写 owner，必须等全量上传成功后再确认归属。
+  if (previousOwner) markLocalOwner(userId);
   if (typeof migrateDuplicateIdiomRecords === 'function') migrateDuplicateIdiomRecords();
   if (typeof updateProgress === 'function') updateProgress();
   console.log('[Supabase] 云端恢复完成，共恢复 ' + loadedCount + ' 条数据');
@@ -467,6 +491,8 @@ window.SupabaseSync = {
   syncProgressCloud,
   loadCloudData,
   loadProfileOnly,
+  getLocalOwner,
+  prepareNewAccount,
   setupAuthListener
 };
 
