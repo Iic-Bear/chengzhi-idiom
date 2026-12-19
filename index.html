@@ -4385,8 +4385,21 @@ const YUELI_KEY = 'riZhiLu_yueli'; // 成知
 function loadProgress() {
   try { return normalizeIdiomIndices(JSON.parse(localStorage.getItem(PROGRESS_KEY)) || []); } catch(e) { return []; }
 }
+var _progressSyncTimer = null;
+function scheduleProgressCloudSync() {
+  if (_progressSyncTimer) clearTimeout(_progressSyncTimer);
+  _progressSyncTimer = setTimeout(function() {
+    _progressSyncTimer = null;
+    if (window.SupabaseSync && typeof window.SupabaseSync.syncProgressCloud === 'function') {
+      window.SupabaseSync.syncProgressCloud().catch(function(e) {
+        console.warn('[Progress] 学习进度云端同步失败', e);
+      });
+    }
+  }, 1200);
+}
 function saveProgress() {
   localStorage.setItem(PROGRESS_KEY, JSON.stringify(state.done));
+  scheduleProgressCloudSync();
 }
 
 // ── 计划设置 ──
@@ -8362,16 +8375,25 @@ function renderEbbPreview(){
       if (isLoginMode) {
         await window.SupabaseSync.signIn(email, password);
         loginError.textContent = '';
-        // 先从云同步当前用户数据（覆盖上个用户的本地残留），完成后再关弹窗
-        await window.SupabaseSync.loadCloudData().catch(function(e){ console.warn('加载云端数据失败', e); });
+        // 先从云同步当前用户数据（覆盖上个用户的本地残留），完成后再关弹窗。
+        // 加载失败时禁止继续上传，避免本地残留覆盖云端。
+        var cloudLoaded = false;
+        try {
+          await window.SupabaseSync.loadCloudData();
+          cloudLoaded = true;
+        } catch(e) {
+          console.warn('加载云端数据失败', e);
+        }
         // 基于正确的云端数据执行每日签到（idempotent：今天已签到则跳过）
         refreshYueliUI(); refreshLevelUI();
         yueliDailyLogin();
         window.toggleLoginDialog(false);
-        // 再上传本地数据到云端（包含签到奖励）
-        await window.SupabaseSync.saveCloudData().catch(function(e){ console.warn('自动备份失败', e); });
+        // 只有云端加载成功才上传，包含签到奖励。
+        if (cloudLoaded) {
+          await window.SupabaseSync.saveCloudData().catch(function(e){ console.warn('自动备份失败', e); });
+        }
         updateLoginUI();
-        showLoginToast('登录成功');
+        showLoginToast(cloudLoaded ? '登录成功' : '登录成功，云端同步暂不可用');
       } else {
         await window.SupabaseSync.signUp(email, password);
         loginError.textContent = '';
@@ -8491,9 +8513,7 @@ function renderEbbPreview(){
     }
   }
 
-  window.saveProfile = function() {
-    var raw = localStorage.getItem('riZhiLu_profile');
-    var old = raw ? JSON.parse(raw) : {};
+  window.saveProfile = async function() {
     var p = {
       avatar: selectedEmoji,
       nickname: (profileNickname ? profileNickname.value : '').trim(),
@@ -8511,20 +8531,28 @@ function renderEbbPreview(){
       if (profileRewardBanner) profileRewardBanner.style.display = 'none';
     }
 
+    // 个人资料单独同步，避免全量备份覆盖其他数据；等待结果后再提示。
+    var cloudSaved = false;
+    if (window.SupabaseSync && typeof window.SupabaseSync.saveProfileCloud === 'function') {
+      try {
+        await window.SupabaseSync.saveProfileCloud(p);
+        cloudSaved = true;
+      } catch(e) {
+        console.warn('[Profile] 云端同步失败', e);
+      }
+    }
+
     if (profileSaveBtn) {
-      profileSaveBtn.textContent = '已保存 ✓';
+      profileSaveBtn.textContent = cloudSaved ? '已保存到云端 ✓' : '已保存到本地 ✓';
       profileSaveBtn.classList.add('saved');
       setTimeout(function(){
         profileSaveBtn.textContent = '保存资料';
         profileSaveBtn.classList.remove('saved');
-      }, 1500);
+      }, 1800);
     }
 
-    // 自动同步到云端
-    if (window.SupabaseSync && typeof window.SupabaseSync.saveCloudData === 'function') {
-      window.SupabaseSync.saveCloudData().catch(function(e){
-        console.warn('[Profile] 云端同步失败', e);
-      });
+    if (!cloudSaved && window.currentUser) {
+      showLoginToast('云端同步失败，资料已保存在本地');
     }
   };
 
@@ -8785,17 +8813,24 @@ function renderEbbPreview(){
     window.SupabaseSync.getSession().then(async function(session){
       updateLoginUI();  // 不管是否登录都要更新UI（未登录显示"登录"）
       if (session) {
-        // 先从云端拉取当前用户数据（防止本地残留上一位用户的数据），再上传
-        await window.SupabaseSync.loadCloudData().catch(function(e){
+        // 先从云端拉取当前用户数据（防止本地残留上一位用户的数据），再上传。
+        // 加载失败时不上传，避免本地残留覆盖云端。
+        var cloudLoaded = false;
+        try {
+          await window.SupabaseSync.loadCloudData();
+          cloudLoaded = true;
+        } catch(e) {
           console.warn('[App] 启动时加载云端数据失败', e);
-        });
-        // 基于正确的云端数据执行每日签到，然后上传（确保签到奖励同步到云）
+        }
+        // 基于正确的云端数据执行每日签到；只有加载成功才上传签到奖励。
         refreshYueliUI();
         refreshLevelUI();
         yueliDailyLogin();
-        await window.SupabaseSync.saveCloudData().catch(function(e){
-          console.warn('[App] 启动时自动同步失败', e);
-        });
+        if (cloudLoaded) {
+          await window.SupabaseSync.saveCloudData().catch(function(e){
+            console.warn('[App] 启动时自动同步失败', e);
+          });
+        }
       } else {
         // 未登录：仅本地签到
         refreshYueliUI();

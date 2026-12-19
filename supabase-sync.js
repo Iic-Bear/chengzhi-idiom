@@ -4,15 +4,14 @@
 // ============================================================
 //
 //  【数据策略】
-//  1. 登录/注册成功 → 只上传本地数据到云端（不自动下载）
-//  2. 用户手动点击"从云端恢复" → 才执行 loadCloudData()
-//  3. loadCloudData() 保护逻辑：云端条数 ≥ 本地条数 才覆写
+//  1. 登录/启动 → 先加载云端，再上传本地奖励与新增数据
+//  2. 云端加载失败 → 禁止自动上传，避免本地残留覆盖云端
+//  3. 个人资料、学习进度分别提供专用同步，保存资料不再触发全量覆盖
 //  4. 未登录状态 → 完全不影响本地使用
 //
-//  【避免上次的坑】
-//  - 不在 init() 里主动调用 loadCloudData()
-//  - 注册成功后不立即 loadCloudData()
-//  - 所有云端操作均有 try-catch 保护
+//  【错误处理】
+//  - 云端写入失败会向上抛出，不再静默伪装为成功
+//  - 资料查询失败与“云端无资料”严格区分，失败时保留本地缓存
 // ============================================================
 
 // ---------- Supabase 项目配置 ----------
@@ -145,6 +144,50 @@ async function signOut() {
   if (error) console.warn('[Supabase] signOut 错误', error);
 }
 
+// ---------- 专用同步：个人资料 ----------
+//  只上传 profile，避免保存资料时触发全量数据覆盖。
+async function saveProfileCloud(profile) {
+  await initSupabase();
+  const user = await getUser();
+  if (!user) throw new Error('未登录，无法同步个人资料');
+
+  const { error } = await _sbClient
+    .from('user_settings')
+    .upsert({
+      user_id: user.id,
+      setting_key: 'profile',
+      setting_value: JSON.stringify(profile),
+      updated_at: new Date().toISOString()
+    }, { onConflict: ['user_id', 'setting_key'] });
+
+  if (error) throw new Error(error.message || '个人资料保存失败');
+  return true;
+}
+
+// ---------- 专用同步：学习进度 ----------
+//  学会新词后调用；未登录时安静跳过，不影响本地学习。
+async function syncProgressCloud() {
+  await initSupabase();
+  const user = await getUser();
+  if (!user) return false;
+
+  const progress = JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
+  if (!progress.length) return true;
+
+  const rows = progress.map(idiomId => ({
+    user_id: user.id,
+    idiom_id: idiomId,
+    updated_at: new Date().toISOString()
+  }));
+
+  const { error } = await _sbClient
+    .from('user_progress')
+    .upsert(rows, { onConflict: ['user_id', 'idiom_id'] });
+
+  if (error) throw new Error(error.message || '学习进度同步失败');
+  return true;
+}
+
 // ---------- 上传本地数据到云端 ----------
 //  调用时机：登录成功、注册成功、用户手动"备份到云端"
 //  行为：读取 localStorage → upsert 到 Supabase
@@ -154,6 +197,7 @@ async function saveCloudData() {
   if (!user) throw new Error('未登录，无法同步');
 
   const userId = user.id;
+  const errors = [];
 
   // 1. 学习进度  riZhiLu_progress  →  table: user_progress
   const progress = JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
@@ -166,7 +210,7 @@ async function saveCloudData() {
     const { error } = await _sbClient
       .from('user_progress')
       .upsert(rows, { onConflict: ['user_id', 'idiom_id'] });
-    if (error) console.warn('[Supabase] 上传进度失败', error);
+    if (error) errors.push('学习进度：' + error.message);
     else console.log(`[Supabase] 上传进度：${rows.length} 条`);
   }
 
@@ -191,7 +235,7 @@ async function saveCloudData() {
     const { error } = await _sbClient
       .from('user_review_log')
       .upsert(logEntries, { onConflict: ['user_id', 'idiom_id'] });
-    if (error) console.warn('[Supabase] 上传复习日志失败', error);
+    if (error) errors.push('复习日志：' + error.message);
     else console.log(`[Supabase] 上传复习日志：${logEntries.length} 条`);
   }
 
@@ -206,7 +250,7 @@ async function saveCloudData() {
         setting_value: plan,
         updated_at: new Date().toISOString()
       }, { onConflict: ['user_id', 'setting_key'] });
-    if (error) console.warn('[Supabase] 上传计划设置失败', error);
+    if (error) errors.push('计划设置：' + error.message);
   }
 
   // 4. 成知余额  riZhiLu_yueli
@@ -220,7 +264,7 @@ async function saveCloudData() {
         setting_value: yueli,
         updated_at: new Date().toISOString()
       }, { onConflict: ['user_id', 'setting_key'] });
-    if (error) console.warn('[Supabase] 上传成知余额失败', error);
+    if (error) errors.push('成知余额：' + error.message);
   }
 
   // 5. 收藏  riZhiLu_favorites
@@ -234,7 +278,7 @@ async function saveCloudData() {
         setting_value: favorites,
         updated_at: new Date().toISOString()
       }, { onConflict: ['user_id', 'setting_key'] });
-    if (error) console.warn('[Supabase] 上传收藏失败', error);
+    if (error) errors.push('收藏：' + error.message);
   }
 
   // 6. 个人资料  riZhiLu_profile
@@ -248,10 +292,13 @@ async function saveCloudData() {
         setting_value: profile,
         updated_at: new Date().toISOString()
       }, { onConflict: ['user_id', 'setting_key'] });
-    if (error) console.warn('[Supabase] 上传个人资料失败', error);
+    if (error) errors.push('个人资料：' + error.message);
     else console.log('[Supabase] 上传个人资料完成');
   }
 
+  if (errors.length) {
+    throw new Error('云端同步失败：' + errors.join('；'));
+  }
   console.log('[Supabase] 云端备份完成');
 }
 
@@ -274,7 +321,9 @@ async function loadCloudData() {
     .select('idiom_id')
     .eq('user_id', userId);
 
-  if (!pErr && progressData && progressData.length > 0) {
+  if (pErr) throw new Error(pErr.message || '学习进度加载失败');
+
+  if (progressData && progressData.length > 0) {
     const cloudIds = progressData.map(r => r.idiom_id);
     const localProgress = JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
     // 同 ID 的重复历史进度先归一化，再比较真实成语数量，避免重复行虚增云端条数。
@@ -296,7 +345,9 @@ async function loadCloudData() {
     .select('*')
     .eq('user_id', userId);
 
-  if (!rErr && reviewData && reviewData.length > 0) {
+  if (rErr) throw new Error(rErr.message || '复习日志加载失败');
+
+  if (reviewData && reviewData.length > 0) {
     const cloudLog = {};
     reviewData.forEach(r => {
       cloudLog[r.idiom_id] = {
@@ -331,6 +382,8 @@ async function loadCloudData() {
     .from('user_settings')
     .select('*')
     .eq('user_id', userId);
+
+  if (sErr) throw new Error(sErr.message || '设置加载失败');
 
   // 用户专属设置键 → localStorage key 映射（用于清理上一个用户的残留数据）
   const USER_SETTING_MAP = {
@@ -380,11 +433,12 @@ async function loadProfileOnly() {
     .eq('setting_key', 'profile')
     .maybeSingle();
 
-  if (error || !data) return null;
+  if (error) throw new Error(error.message || '个人资料加载失败');
+  if (!data) return null;
   try {
     return JSON.parse(data.setting_value);
   } catch(e) {
-    return null;
+    throw new Error('云端个人资料格式无效');
   }
 }
 
@@ -409,6 +463,8 @@ window.SupabaseSync = {
   signOut,
   resendConfirmation,
   saveCloudData,
+  saveProfileCloud,
+  syncProgressCloud,
   loadCloudData,
   loadProfileOnly,
   setupAuthListener
