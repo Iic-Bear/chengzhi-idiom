@@ -143,6 +143,11 @@
     transition: opacity 0.3s, top 0.3s;
   }
   .yueli-toast.show { opacity: 1; top: 80px; }
+  .yueli-toast-icon {
+    display: inline-block; width: 14px; height: 14px;
+    vertical-align: -2px; margin-left: 2px;
+  }
+  .yueli-toast-icon svg { width: 100%; height: 100%; display: block; }
   /* 成知增减浮动数字 */
   .yueli-float-num {
     position: absolute; left: 100%; top: 50%;
@@ -234,8 +239,9 @@
     box-shadow: 2px 2px 0px rgba(176,58,58,0.2);
   }
   .week-day .day-icon {
-    font-size: 13px; line-height: 1;
+    width: 13px; height: 13px; font-size: 13px; line-height: 1;
   }
+  .week-day .day-icon svg { width: 100%; height: 100%; display: block; }
   .week-day .day-bonus {
     font-size: 10px; font-weight: 700; color: var(--ink-mid);
   }
@@ -1601,6 +1607,10 @@
   .review-done-card .done-sub {
     font-size: 13px; color: var(--ink-mid); letter-spacing: 0.1em; line-height: 1.8;
   }
+  .done-reward {
+    font-family: var(--font-title); font-size: 15px; font-weight: 900;
+    letter-spacing: 0.1em; color: #2D6A0F;
+  }
 
 
   /* ═══ 卡包网格 ═══ */
@@ -2846,6 +2856,9 @@
         <div class="week-checkin-note" id="week-checkin-note">
           <em>每日登录 +20 成知。本周保持无连续两天缺席，周日额外奖励 <strong>+100</strong> 成知。</em>
         </div>
+        <div class="yueli-rule-item">
+          <div class="yueli-rule-text"><strong>完成复习</strong><br>完成当日到期复习任务（+50）</div>
+        </div>
       </div>
       <div class="yueli-rule-section">
         <h3>— 消耗成知 —</h3>
@@ -3257,20 +3270,6 @@
             <button onclick="previewAdjustGoal(1)">+</button>
           </div>
           <button class="btn-save-goal" id="btn-save-goal" onclick="saveDailyGoal()">保存</button>
-        </div>
-      </div>
-      <div class="plan-row">
-        <div class="plan-row-label">
-          每日复习上限
-          <span>设定每天复习的成语数量上限</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px">
-          <div class="plan-stepper" id="stepper-review-group">
-            <button onclick="previewAdjustReview(-1)">−</button>
-            <div class="stepper-value" id="stepper-review-limit" contenteditable="true" onBlur="onReviewInput(this)" onKeydown="onGoalKeydown(event, this)">99</div>
-            <button onclick="previewAdjustReview(1)">+</button>
-          </div>
-          <button class="btn-save-goal" id="btn-save-review" onclick="saveReviewLimit()">保存</button>
         </div>
       </div>
     </div>
@@ -4393,7 +4392,7 @@ function saveProgress() {
 // ── 计划设置 ──
 function loadPlan() {
   var plan;
-  try { plan = JSON.parse(localStorage.getItem(PLAN_KEY)) || { dailyGoal: 20, reviewLimit: 99 }; } catch(e) { plan = { dailyGoal: 20, reviewLimit: 99 }; }
+  try { plan = JSON.parse(localStorage.getItem(PLAN_KEY)) || { dailyGoal: 20 }; } catch(e) { plan = { dailyGoal: 20 }; }
   if (Array.isArray(plan.ignoredIndices)) plan.ignoredIndices = normalizeIdiomIndices(plan.ignoredIndices);
   if (Array.isArray(plan.shuffleQueue)) plan.shuffleQueue = normalizeIdiomIndices(plan.shuffleQueue);
   return plan;
@@ -4437,8 +4436,12 @@ function getTodayKey() {
    - 若本周出现任意连续两天缺签，则周日奖励降为 +20
    - 否则周日奖励为 +100（连续奖励）
    - 答题时点击遮盖字揭示 -1 成知
-   - 完成今日复习目标 → 奖励对应已复习数量的成知
+   - 完成当日到期复习任务 → 每日固定奖励 50 成知，仅发一次
 */
+/* 成知统一图标：与顶部胶囊内的小橙子 SVG 保持一致。 */
+function yueliIconSVG() {
+  return '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="13.5" r="8" class="yueli-fruit" fill="#E86A33" stroke="none"/><path d="M12 5.5c0-1.5 1-3 2-3.5 0.8-0.5 1.3-0.2 1.2 0.5s-0.5 2-1.2 2.8c-0.5 0.6-1.2 0.8-2 0.5-0.8-0.3-1-1.2-1-1.8z" class="yueli-leaf" fill="#4CAF50" stroke="none"/></svg>';
+}
 function loadYueli() {
   try {
     const raw = JSON.parse(localStorage.getItem(YUELI_KEY)) || {};
@@ -4558,7 +4561,7 @@ function renderWeekCheckin() {
 
     const div = document.createElement('div');
     div.className = 'week-day' + (stateClass ? ' ' + stateClass : '');
-    div.innerHTML = `<div class="day-icon">🍊</div><div class="day-bonus">${bonus}</div><div class="day-label">${labels[i]}</div>`;
+    div.innerHTML = `<div class="day-icon">${yueliIconSVG()}</div><div class="day-bonus">${bonus}</div><div class="day-label">${labels[i]}</div>`;
     container.appendChild(div);
   }
 
@@ -4694,7 +4697,17 @@ function showYueliFloat(amount) {
 function showYueliToast(msg) {
   const toast = document.getElementById('yueli-toast');
   if (!toast) return;
-  toast.textContent = msg;
+  toast.textContent = '';
+  const parts = String(msg).split('🍊');
+  parts.forEach((part, i) => {
+    if (i > 0) {
+      const icon = document.createElement('span');
+      icon.className = 'yueli-toast-icon';
+      icon.innerHTML = yueliIconSVG();
+      toast.appendChild(icon);
+    }
+    if (part) toast.appendChild(document.createTextNode(part));
+  });
   toast.classList.add('show');
   setTimeout(() => toast.classList.remove('show'), 2400);
 }
@@ -4835,6 +4848,16 @@ function addTodayReviewed(idiomIndex) {
   daily[key].reviewed++;
   if (idiomIndex !== undefined) daily[key].reviewedIndices.push(idiomIndex);
   saveDaily(daily);
+}
+const REVIEW_DAILY_REWARD = 50;
+function claimReviewDailyReward() {
+  const daily = loadDaily(); const key = getTodayKey();
+  if (!daily[key]) daily[key] = { learned: 0, reviewed: 0, learnedIndices: [], reviewedIndices: [], learnRewardGiven: false, reviewRewardGiven: false };
+  if (daily[key].reviewRewardGiven) return false;
+  daily[key].reviewRewardGiven = true;
+  saveDaily(daily);
+  gainYueli(REVIEW_DAILY_REWARD, '完成复习任务 🍊');
+  return true;
 }
 // 轻量自适应复习：初始曲线保留旧版 9h/1d/3d/7d/15d/30d，之后按作答质量与记忆难度增长。
 const EBINHAUS_INTERVALS = [32400, 86400, 259200, 604800, 1296000, 2592000];
@@ -5067,13 +5090,6 @@ function openBookExpand(mode, clickedEl) {
     const todayLearned = getTodayLearnedCount();
     if (plan.dailyGoal > 0 && todayLearned >= plan.dailyGoal) {
       showBookGoalToast(clickedEl, '当日目标已完成，如有需要可调整每日目标');
-      return;
-    }
-  } else if (mode === 'review') {
-    const plan = loadPlan();
-    const todayReviewed = getTodayReviewedCount();
-    if (plan.reviewLimit > 0 && todayReviewed >= plan.reviewLimit) {
-      showBookGoalToast(clickedEl, '当日复习已达上限，去活动活动休息一下吧');
       return;
     }
   }
@@ -5531,18 +5547,7 @@ function startReview() {
     return;
   }
   playDeckSound();
-  // 限制今日复习数量
-  const plan = loadPlan();
-  const todayReviewed = getTodayReviewedCount();
-  const limit = Number(plan.reviewLimit) || 0;
-  let unlimited = limit <= 0 || todayReviewed >= limit;
-  if (unlimited && limit > 0) {
-    unlimited = confirm('今日已复习 ' + todayReviewed + ' 个，达到上限 ' + limit + ' 个。\n是否继续复习？本轮不再限制数量。');
-  }
-  if (limit > 0 && !unlimited) {
-    dueList.splice(Math.max(0, limit - todayReviewed));
-  }
-  reviewState = { list: dueList, currentIndex: 0, isActive: true, unlimited: unlimited, roundReward: 0 };
+  reviewState = { list: dueList, currentIndex: 0, isActive: true };
   // 播放飞出动画后再进入
   flyToCard(() => startReviewCard());
 }
@@ -5661,7 +5666,6 @@ function checkReviewGuess() {
       const freq = getIdiomFreq(idiom.id);
       const baseExp = REVIEW_EXP[freq] || 1;
       addExp(assisted ? Math.max(1, Math.ceil(baseExp / 2)) : baseExp);
-      reviewState.roundReward += assisted ? Math.max(1, Math.ceil(baseExp / 2)) : baseExp;
     }
     reviewState.transitioning = true;
     showFeedback(assisted ? '正确（困难通过）' : '正确！', 'success');
@@ -5732,10 +5736,8 @@ function finishReview() {
   const retryIndices = new Set(reviewState.list.filter(item => item && item.attempts > 0).map(item => item.index));
   const totalReviewed = completedIndices.size;
   const retryCount = retryIndices.size;
-  // 每张卡每轮最多奖励一次；提示后通过只获得一半（向上取整）经验与成知。
-  if (reviewState.roundReward > 0) {
-    gainYueli(reviewState.roundReward, `完成复习奖励 🍊`);
-  }
+  // 完成当日到期复习任务：每日固定奖励一次 50 成知，经验仍按每张卡计算。
+  const rewardGranted = totalReviewed > 0 && claimReviewDailyReward();
   // 同步到云端（确保复习奖励持久化）
   if (window.SupabaseSync && typeof window.SupabaseSync.saveCloudData === 'function') {
     window.SupabaseSync.saveCloudData().catch(function(e){
@@ -5752,7 +5754,8 @@ function finishReview() {
     <div class="review-done-card">
       <div class="done-icon">✓</div>
       <p class="done-title">复习完成</p>
-      <p class="done-sub">本轮掌握 ${totalReviewed} 个成语${retryCount ? ' · ' + retryCount + ' 个需要巩固' : ''}<br>下次复习已按作答表现自动安排</p>
+       <p class="done-sub">本轮掌握 ${totalReviewed} 个成语${retryCount ? ' · ' + retryCount + ' 个需要巩固' : ''}<br>下次复习已按作答表现自动安排</p>
+       ${rewardGranted ? '<p class="done-reward">今日复习奖励 +50 成知</p>' : ''}
       <button class="btn-primary" onclick="restoreGuessWrap(); handleBack();">返回首页</button>
     </div>
   `;
@@ -5851,19 +5854,13 @@ function renderPlanPage() {
   const goalDone = todayLearned >= goal;
 
   document.getElementById('stepper-daily-goal').textContent = goal;
-  document.getElementById('stepper-review-limit').textContent = plan.reviewLimit;
   _previewGoal = null;
-  _previewReview = null;
 
   // 每周调整锁定提示
   const wk = getWeekKey();
   const saveGoalBtn = document.getElementById('btn-save-goal');
-  const saveReviewBtn = document.getElementById('btn-save-review');
-  // 清除旧标签
   const goalRow = document.querySelector('#stepper-daily-group');
-  const reviewRow = document.querySelector('#stepper-review-group');
   goalRow?.querySelector('.adjust-locked')?.remove();
-  reviewRow?.querySelector('.adjust-locked')?.remove();
   if (plan.goalAdjustWeek === wk) {
     goalRow?.querySelectorAll('button').forEach(b => { b.disabled = true; b.classList.add('btn-locked'); });
     saveGoalBtn?.classList.add('btn-locked');
@@ -5874,17 +5871,6 @@ function renderPlanPage() {
   } else {
     goalRow?.querySelectorAll('button').forEach(b => { b.disabled = false; b.classList.remove('btn-locked'); });
     saveGoalBtn?.classList.remove('btn-locked');
-  }
-  if (plan.reviewAdjustWeek === wk) {
-    reviewRow?.querySelectorAll('button').forEach(b => { b.disabled = true; b.classList.add('btn-locked'); });
-    saveReviewBtn?.classList.add('btn-locked');
-    const lock = document.createElement('span');
-    lock.className = 'adjust-locked';
-    lock.textContent = '本周已锁定';
-    reviewRow?.appendChild(lock);
-  } else {
-    reviewRow?.querySelectorAll('button').forEach(b => { b.disabled = false; b.classList.remove('btn-locked'); });
-    saveReviewBtn?.classList.remove('btn-locked');
   }
 
   // 进度条
@@ -5924,7 +5910,6 @@ function getWeekKey() {
 
 // 临时预览值（未保存）
 var _previewGoal = null;
-var _previewReview = null;
 
 // 每日目标键盘交互
 function onGoalKeydown(e, el) {
@@ -5937,13 +5922,6 @@ function onGoalInput(el) {
   if (isNaN(val) || val < 1) { el.textContent = '1'; _previewGoal = 1; }
   else if (val > 50) { el.textContent = '50'; _previewGoal = 50; }
   else { _previewGoal = val; }
-}
-
-function onReviewInput(el) {
-  const val = parseInt(el.textContent);
-  if (isNaN(val) || val < 1) { el.textContent = '1'; _previewReview = 1; }
-  else if (val > 999) { el.textContent = '999'; _previewReview = 999; }
-  else { _previewReview = val; }
 }
 
 function previewAdjustGoal(delta) {
@@ -5976,37 +5954,8 @@ function saveDailyGoal() {
   showYueliToast('目标已保存，本周不可再调');
 }
 
-function previewAdjustReview(delta) {
-  const plan = loadPlan();
-  const wk = getWeekKey();
-  if (plan.reviewAdjustWeek === wk) return;
-  const base = (_previewReview !== null) ? _previewReview : plan.reviewLimit;
-  _previewReview = Math.max(1, Math.min(100, base + delta));
-  document.getElementById('stepper-review-limit').textContent = _previewReview;
-  const sv = document.getElementById('stepper-review-limit');
-  sv.classList.remove('bounce'); sv.offsetHeight; sv.classList.add('bounce');
-  setTimeout(() => sv.classList.remove('bounce'), 300);
-}
-
-function saveReviewLimit() {
-  const plan = loadPlan();
-  const wk = getWeekKey();
-  if (plan.reviewAdjustWeek === wk) {
-    showYueliToast('复习上限本周已调整过，下周一可再改');
-    return;
-  }
-  if (_previewReview === null) { showYueliToast('上限未修改'); return; }
-  plan.reviewLimit = _previewReview;
-  plan.reviewAdjustWeek = wk;
-  _previewReview = null;
-  savePlan(plan);
-  renderPlanPage();
-  showYueliToast('上限已保存，本周不可再调');
-}
-
 // 保留旧函数名兼容（内部调用）
 function adjustDailyGoal(delta) { previewAdjustGoal(delta); }
-function adjustReviewLimit(delta) { previewAdjustReview(delta); }
 
 // ── 音效开关 ──
 function toggleSfx(on) {
