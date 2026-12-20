@@ -50,7 +50,18 @@
     position: relative;
   }
   .phone-screen iframe {
-    width: 100%; height: 100%; border: none; display: block;
+    width: 100%; height: 100%; border: none; display: block; background: #f2e8d5;
+  }
+  .preview-status {
+    position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px; padding: 32px;
+    background: #f2e8d5; color: #1a1209; text-align: center; font-size: 13px; line-height: 1.7;
+  }
+  .preview-status.hidden { display: none; }
+  .preview-status strong { font-size: 16px; }
+  .preview-status button {
+    border: 2px solid #1a1209; border-radius: 6px; background: #1a1209; color: #f2e8d5;
+    padding: 8px 14px; cursor: pointer; font-size: 13px;
   }
   .phone-home-bar {
     position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
@@ -121,7 +132,8 @@
     <div class="phone-frame iphone-15-pro" id="phone1">
       <div class="phone-notch"></div>
       <div class="phone-screen">
-        <iframe id="screen1" src="https://iic-bear.github.io/chengzhi-idiom/" title="成知云端正式版预览" loading="eager"></iframe>
+        <iframe id="screen1" src="about:blank" title="成知云端正式版预览" loading="eager" referrerpolicy="no-referrer" onload="onPreviewLoad(this)" onerror="onPreviewError(this)"></iframe>
+        <div class="preview-status" id="preview-status-1"><strong>正在加载云端正式版…</strong><span>首次加载可能需要几秒钟</span></div>
       </div>
       <div class="phone-home-bar"></div>
     </div>
@@ -133,7 +145,8 @@
     <div class="phone-frame iphone-se" id="phone2">
       <div class="phone-notch"></div>
       <div class="phone-screen">
-        <iframe id="screen2" src="https://iic-bear.github.io/chengzhi-idiom/" title="成知云端正式版对比预览" loading="lazy"></iframe>
+        <iframe id="screen2" src="about:blank" title="成知云端正式版对比预览" loading="lazy" referrerpolicy="no-referrer" onload="onPreviewLoad(this)" onerror="onPreviewError(this)"></iframe>
+        <div class="preview-status hidden" id="preview-status-2"><strong>正在加载预览…</strong><span>首次加载可能需要几秒钟</span></div>
       </div>
       <div class="phone-home-bar"></div>
     </div>
@@ -151,7 +164,7 @@ const PRESETS = {
 
 const PREVIEW_SOURCES = {
   cloud: {
-    url: 'https://iic-bear.github.io/chengzhi-idiom/',
+    url: 'https://iic-bear.github.io/chengzhi-idiom/index.html',
     label: '云端正式版'
   },
   local: {
@@ -164,23 +177,93 @@ let currentSource = 'cloud';
 let secondPreset = 'iphone-se';
 let showSecond = false;
 
+const previewTimers = new WeakMap();
 function getPreviewUrl() {
   const base = PREVIEW_SOURCES[currentSource].url;
-  return currentSource === 'local' ? base + '?preview=' + Date.now() : base;
+  return base + (base.includes('?') ? '&' : '?') + 'preview=' + Date.now();
+}
+
+function previewStatus(iframe) {
+  return iframe && iframe.parentElement.querySelector('.preview-status');
+}
+
+function setPreviewStatus(iframe, state, message) {
+  const status = previewStatus(iframe);
+  if (!status) return;
+  const oldTimer = previewTimers.get(iframe);
+  if (oldTimer) clearTimeout(oldTimer);
+  if (state === 'loading') {
+    status.classList.remove('hidden');
+    status.innerHTML = '<strong>' + message + '</strong><span>首次加载可能需要几秒钟</span>';
+    const timer = setTimeout(function() {
+      status.classList.remove('hidden');
+      status.innerHTML = '<strong>云端预览加载较慢</strong><span>请检查网络后重试；也可以点下方按钮直接打开正式版。</span><button type="button" onclick="retryPreview(\'' + iframe.id + '\')">重新加载</button><button type="button" onclick="window.open(\'' + PREVIEW_SOURCES[currentSource].url + '\', \'_blank\')">直接打开</button>';
+    }, 15000);
+    previewTimers.set(iframe, timer);
+  } else {
+    status.classList.add('hidden');
+  }
+}
+
+function onPreviewLoad(iframe) {
+  if (!iframe || iframe.src === 'about:blank') return;
+  setPreviewStatus(iframe, 'loaded');
+}
+
+function onPreviewError(iframe) {
+  setPreviewStatus(iframe, 'loading', '加载失败，正在重试…');
+  setTimeout(function() { retryPreview(iframe.id); }, 1200);
+}
+
+function showPreviewNetworkError(iframe) {
+  const status = previewStatus(iframe);
+  if (!status) return;
+  const oldTimer = previewTimers.get(iframe);
+  if (oldTimer) clearTimeout(oldTimer);
+  status.classList.remove('hidden');
+  status.innerHTML = '<strong>无法连接云端正式版</strong><span>当前网络可能无法访问 GitHub Pages。请检查网络或代理后重试。</span><button type="button" onclick="retryPreview(\'' + iframe.id + '\')">重新加载</button><button type="button" onclick="window.open(\'' + PREVIEW_SOURCES.cloud.url + '\', \'_blank\')">直接打开</button>';
+}
+
+function loadPreviewScreen(iframe) {
+  if (!iframe) return;
+  const label = PREVIEW_SOURCES[currentSource].label;
+  setPreviewStatus(iframe, 'loading', '正在加载' + label + '…');
+  const url = getPreviewUrl();
+  if (currentSource === 'local') {
+    iframe.src = url;
+    return;
+  }
+  // 先探测云端连通性，避免 iframe 显示浏览器错误页却误判为加载成功。
+  const controller = new AbortController();
+  const timer = setTimeout(function() { controller.abort(); }, 10000);
+  fetch(PREVIEW_SOURCES.cloud.url, { mode: 'no-cors', cache: 'no-store', signal: controller.signal })
+    .then(function() {
+      clearTimeout(timer);
+      iframe.src = url;
+    })
+    .catch(function() {
+      clearTimeout(timer);
+      showPreviewNetworkError(iframe);
+    });
+}
+
+function retryPreview(id) {
+  loadPreviewScreen(document.getElementById(id));
 }
 
 function reloadScreens() {
-  const url = getPreviewUrl();
   const label = PREVIEW_SOURCES[currentSource].label;
   const screen1 = document.getElementById('screen1');
   screen1.title = '成知' + label + '预览';
-  screen1.src = url;
+  loadPreviewScreen(screen1);
   if (showSecond) {
     const screen2 = document.getElementById('screen2');
     screen2.title = '成知' + label + '对比预览';
-    screen2.src = url;
+    loadPreviewScreen(screen2);
   }
 }
+
+reloadScreens();
 
 function setSource(source) {
   if (!PREVIEW_SOURCES[source]) return;
@@ -219,7 +302,10 @@ function toggleSecond() {
   wrap.style.display = showSecond ? '' : 'none';
   btn.innerHTML = showSecond ? '&#9664; 隐藏对比' : '&#9654; 双机对比';
   sel.style.display = showSecond ? '' : 'none';
-  if (showSecond) setSecondPreset(secondPreset);
+  if (showSecond) {
+    setSecondPreset(secondPreset);
+    loadPreviewScreen(document.getElementById('screen2'));
+  }
 }
 
 function setSecondPreset(key) {

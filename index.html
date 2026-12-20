@@ -2450,21 +2450,42 @@
     letter-spacing: 0.05em;
   }
 
-  /* ═══ 艾宾浩斯曲线 · 点阵 ═══ */
-  .ebb-dots { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
-  .ebb-dot-wrap { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 32px; }
-  .ebb-dot {
-    width: 18px; height: 18px; border-radius: 50%;
-    border: 2px solid var(--ink-light); background: var(--manila-lt);
-    transition: all var(--trans);
+  /* ═══ 自适应复习曲线 ═══ */
+  .ebb-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .ebb-heading .plan-section-title { margin-bottom: 0; }
+  .ebb-badge {
+    flex: none; padding: 3px 8px; border: 1px solid #2D6A0F; border-radius: 999px;
+    color: #2D6A0F; background: #E8F5D0; font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
   }
-  .ebb-dot.has-idioms { background: var(--ink); border-color: var(--ink); }
-  .ebb-dot.empty { opacity: 0.35; }
-  .ebb-dot-label { font-size: 9px; color: var(--ink-light); text-align: center; line-height: 1.2; letter-spacing: 0.02em; }
-  .ebb-dot-count {
-    display: block; font-size: 10px; font-weight: 700;
-    color: var(--ink); line-height: 1.2; margin-top: -2px;
+  .ebb-intro { margin: 8px 0 14px; font-size: 11px; line-height: 1.7; color: var(--ink-light); }
+  .ebb-summary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }
+  .ebb-metric { padding: 9px 10px; background: var(--manila-lt); border: 1px solid rgba(26,18,9,0.18); border-radius: 6px; }
+  .ebb-metric strong { display: block; font-family: var(--font-title); font-size: 20px; line-height: 1.1; color: var(--ink); }
+  .ebb-metric span { display: block; margin-top: 3px; font-size: 10px; color: var(--ink-light); letter-spacing: 0.06em; }
+  .ebb-timeline { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); position: relative; padding: 0 2px; }
+  .ebb-timeline::before {
+    content: ''; position: absolute; left: 8%; right: 8%; top: 10px; height: 2px;
+    background: repeating-linear-gradient(90deg, rgba(26,18,9,0.25) 0 4px, transparent 4px 8px);
   }
+  .ebb-stage { position: relative; display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 0; }
+  .ebb-stage-dot {
+    width: 21px; height: 21px; border-radius: 50%; border: 2px solid var(--ink-light);
+    background: var(--manila); position: relative; z-index: 1; transition: all var(--trans);
+  }
+  .ebb-stage.done .ebb-stage-dot { background: #E8F5D0; border-color: #2D6A0F; }
+  .ebb-stage.done .ebb-stage-dot::after {
+    content: ''; position: absolute; left: 5px; top: 3px; width: 5px; height: 8px;
+    border: solid #2D6A0F; border-width: 0 2px 2px 0; transform: rotate(45deg);
+  }
+  .ebb-stage.due .ebb-stage-dot { background: var(--ink); border-color: var(--ink); box-shadow: 0 0 0 4px rgba(26,18,9,0.12); }
+  .ebb-stage.future .ebb-stage-dot { opacity: 0.4; }
+  .ebb-stage-label { font-size: 9px; color: var(--ink-light); white-space: nowrap; }
+  .ebb-stage-count { font-size: 10px; font-weight: 700; color: var(--ink); line-height: 1.2; }
+  .ebb-stage.due .ebb-stage-label, .ebb-stage.due .ebb-stage-count { color: var(--ink); }
+  .ebb-note { margin-top: 14px; padding-top: 10px; border-top: 1px dashed rgba(26,18,9,0.2); font-size: 10px; line-height: 1.7; color: var(--ink-light); }
+  .ebb-empty { display: flex; flex-direction: column; gap: 6px; padding: 16px; border: 1px dashed rgba(26,18,9,0.25); border-radius: 6px; }
+  .ebb-empty strong { font-size: 13px; color: var(--ink); }
+  .ebb-empty span { font-size: 11px; line-height: 1.7; color: var(--ink-light); }
 
   /* ===== 登录模块 ===== */
   .header-title-wrap.login-trigger { cursor: pointer; }
@@ -3278,14 +3299,14 @@
     <div class="plan-section">
       <p class="plan-section-title">累计统计</p>
       <div class="plan-stats">
-        <div class="plan-stat-card" onclick="showStatList('total')">
+        <button type="button" class="plan-stat-card" onclick="openStatList('total')" aria-label="查看已学成语列表">
           <span class="stat-num" id="stat-total">0</span>
           <span class="stat-label">已学成语</span>
-        </div>
-        <div class="plan-stat-card" onclick="showStatList('today')">
+        </button>
+        <button type="button" class="plan-stat-card" onclick="openStatList('today')" aria-label="查看今日新学列表">
           <span class="stat-num" id="stat-today">0</span>
           <span class="stat-label">今日新学</span>
-        </div>
+        </button>
         <div class="plan-stat-card" onclick="showStatList('reviewed')">
           <span class="stat-num" id="stat-reviewed">0</span>
           <span class="stat-label">今日复习</span>
@@ -3297,9 +3318,13 @@
       </div>
     </div>
 
-    <!-- 艾宾浩斯复习曲线 -->
+    <!-- 自适应复习曲线 -->
     <div class="plan-section" id="ebb-section">
-      <p class="plan-section-title">艾宾浩斯复习曲线</p>
+      <div class="ebb-heading">
+        <p class="plan-section-title">复习曲线</p>
+        <span class="ebb-badge">自适应</span>
+      </div>
+      <p class="ebb-intro">参考艾宾浩斯记忆规律，根据每次作答表现安排下次复习。</p>
       <div class="ebb-style" id="ebb-s2"></div>
     </div>
 
@@ -4406,6 +4431,9 @@ function saveProgress() {
 function loadPlan() {
   var plan;
   try { plan = JSON.parse(localStorage.getItem(PLAN_KEY)) || { dailyGoal: 20 }; } catch(e) { plan = { dailyGoal: 20 }; }
+  // 旧版默认目标为 5；升级时统一调整为 20，其他用户自定义数值保持不变。
+  if (Number(plan.dailyGoal) === 5) plan.dailyGoal = 20;
+  plan.dailyGoal = Math.max(1, Math.min(200, Number(plan.dailyGoal) || 20));
   if (Array.isArray(plan.ignoredIndices)) plan.ignoredIndices = normalizeIdiomIndices(plan.ignoredIndices);
   if (Array.isArray(plan.shuffleQueue)) plan.shuffleQueue = normalizeIdiomIndices(plan.shuffleQueue);
   return plan;
@@ -7568,27 +7596,39 @@ const STAT_LIST_EMPTY_TEXT = {
   reviewed: '今天还没有复习过成语'
 };
 
+function openStatList(type) {
+  playCardTapSound();
+  try { showStatList(type); }
+  catch (err) {
+    console.error('[统计] 打开列表失败', err);
+    if (window.showToast) window.showToast('列表暂时无法打开，请刷新后重试', 'error');
+  }
+}
+
 function showStatList(type) {
-  SFX.soft();
+  if (!STAT_LIST_TITLES[type]) return;
   const titleEl = document.getElementById('stat-list-title');
   const listEl = document.getElementById('stat-card-list');
   const emptyEl = document.getElementById('stat-list-empty');
   const emptyTextEl = document.getElementById('stat-list-empty-text');
-  titleEl.textContent = STAT_LIST_TITLES[type] || type;
-  // 收集数据
-  let indices = [];
-  if (type === 'total') {
-    // 已学成语：state.done 的逆序（最新学的在前）
-    indices = [...state.done].reverse();
-  } else if (type === 'today') {
-    // 今日新学：从每日记录获取
-    indices = getTodayLearnedIndices().slice().reverse();
-  } else if (type === 'reviewed') {
-    // 今日复习：从每日记录获取
-    indices = getTodayReviewedIndices().slice().reverse();
-  }
-  // 渲染
+  if (!titleEl || !listEl || !emptyEl || !emptyTextEl) return;
+  titleEl.textContent = STAT_LIST_TITLES[type];
+  // 归一化历史重复下标，并按首次学习顺序展示；同一成语只出现一次。
+  let source = [];
+  if (type === 'total') source = state.done.slice();
+  else if (type === 'today') source = getTodayLearnedIndices();
+  else source = getTodayReviewedIndices();
+  const seen = new Set();
+  const indices = [];
+  source.forEach(idx => {
+    const canonical = typeof getCanonicalIdiomIndex === 'function' ? getCanonicalIdiomIndex(idx) : idx;
+    if (!Number.isInteger(canonical) || !IDIOMS[canonical] || seen.has(canonical)) return;
+    seen.add(canonical);
+    indices.push(canonical);
+  });
+  indices.reverse();
   if (indices.length === 0) {
+    listEl.innerHTML = '';
     listEl.style.display = 'none';
     emptyTextEl.textContent = STAT_LIST_EMPTY_TEXT[type] || '暂无数据';
     emptyEl.classList.add('active');
@@ -7597,12 +7637,8 @@ function showStatList(type) {
     listEl.style.display = '';
     listEl.innerHTML = indices.map((idx, i) => {
       const idiom = IDIOMS[idx];
-      if (!idiom) return '';
-      const revealIdx = Math.floor(Math.random() * 4);
-      return `<div class="list-card" onclick="showDetail(${idx})" style="animation-delay:${i * 0.04}s">
-        <div class="list-card-chars">${idiom.chars.map((c, ci) =>
-          `<div class="list-char">${c}</div>`
-        ).join('')}</div>
+      return `<div class="list-card" onclick="showDetail(${idx})" style="animation-delay:${Math.min(i, 8) * 0.04}s">
+        <div class="list-card-chars">${idiom.chars.map(c => `<div class="list-char">${c}</div>`).join('')}</div>
         <div class="list-card-meta">
           <p class="list-card-tag">${idiom.tags[0]}</p>
           <p class="list-card-hint">${idiom.clue.slice(0, 28)}…</p>
@@ -7611,6 +7647,12 @@ function showStatList(type) {
     }).join('');
   }
   showScreen('stat-list', false);
+  // 切页动画可能延迟一帧，立即兜底激活目标页，避免快速点击时偶发无响应。
+  const screen = document.getElementById('screen-stat-list');
+  if (screen) {
+    screen.classList.add('active');
+    state.screen = 'stat-list';
+  }
 }
 </script>
 
@@ -7740,19 +7782,26 @@ function getEbbData(){
 
 function renderEbb2(d){
   const el=document.getElementById('ebb-s2');
-  if(!d.totalLearned){el.innerHTML='<div class="empty-state active"><p>还没有学习记录<br>艾宾浩斯曲线将在你首次学习后显示</p></div>';return;}
-  el.innerHTML='<div class="ebb-dots">'+d.labels.map((l,i)=>{
-    const cls=d.W[i]>0?'has-idioms':'empty';
-    const cnt=d.W[i]>0?'<span class="ebb-dot-count">'+d.W[i]+'</span>':'';
-    return '<div class="ebb-dot-wrap"><div class="ebb-dot '+cls+'"></div><div class="ebb-dot-label">'+l.replace('后','')+'</div>'+cnt+'</div>';
-  }).join('')+'</div>';
+  if(!el) return;
+  if(!d.totalLearned){
+    el.innerHTML='<div class="ebb-empty"><strong>还没有复习记录</strong><span>学会第一个成语后，这里会显示你的复习节奏。</span></div>';
+    return;
+  }
+  const dueTotal=typeof getDueReviewList==='function' ? getDueReviewList().length : d.D.reduce((sum,n)=>sum+n,0);
+  const stages=d.labels.map((label,i)=>{
+    const cls=d.D[i]>0?'due':(d.status[i]==='done'?'done':'future');
+    const count=d.D[i]>0?d.D[i]:d.W[i];
+    return '<div class="ebb-stage '+cls+'"><div class="ebb-stage-dot"></div><div class="ebb-stage-label">'+label.replace('后','')+'</div><div class="ebb-stage-count">'+(count||'—')+'</div></div>';
+  }).join('');
+  el.innerHTML='<div class="ebb-summary"><div class="ebb-metric"><strong>'+dueTotal+'</strong><span>当前待复习</span></div><div class="ebb-metric"><strong>'+Math.max(0,d.totalLearned-dueTotal)+'</strong><span>记忆巩固中</span></div></div>'+
+    '<div class="ebb-timeline">'+stages+'</div>'+
+    '<div class="ebb-note">实心点表示当前待复习；数字为对应阶段的成语数。复习间隔会随记忆表现动态调整，并非固定日程。</div>';
 }
 
 function renderEbbPreview(){
   var d=getEbbData();
   var sec=document.getElementById('ebb-section');
-  if(d.totalLearned>0 && d.C[d.C.length-1]===d.totalLearned){sec.style.display='none';return;}
-  sec.style.display='';
+  if(sec) sec.style.display='';
   renderEbb2(d);
 }
 
