@@ -4,12 +4,13 @@
 // ============================================================
 //
 //  【数据策略】
-//  1. 登录/启动 → 先加载云端，再上传本地奖励与新增数据
-//  2. 云端加载失败 → 禁止自动上传，避免本地残留覆盖云端
-//  3. 个人资料、学习进度分别提供专用同步，保存资料不再触发全量覆盖
-//  4. 老版本无归属标记的本地数据优先保留并补传，避免升级时丢失
-//  5. 明确切换到另一位用户时，先清空上一位用户的本地数据
-//  6. 未登录状态 → 完全不影响本地使用
+//  1. 登录/启动 → 先加载云端，再按 ID/字段合并本地数据并上传
+//  2. 学习进度取并集；复习日志按次数与时间合并；设置按字段保护性合并
+//  3. 云端加载失败 → 禁止自动上传，避免本地残留覆盖云端
+//  4. 个人资料、学习进度分别提供专用同步，保存资料不再触发全量覆盖
+//  5. 老版本无归属标记的本地数据优先保留并补传，避免升级时丢失
+//  6. 明确切换到另一位用户或退出登录时，清空上一位用户的本地数据
+//  7. 未登录状态 → 完全不影响本地使用
 //
 //  【错误处理】
 //  - 云端写入失败会向上抛出，不再静默伪装为成功
@@ -23,6 +24,7 @@ const SUPABASE_ANON_KEY = 'sb_publishable_aRDYTR62mRhi8NmVsj_FKA_vF84zFTO';
 // ---------- 本地数据归属 ----------
 // 用于区分“老版本遗留的本地数据”和“上一位登录用户的数据”。
 const SYNC_OWNER_KEY = 'riZhiLu_syncOwner';
+const SYNC_GUARD_KEY = 'riZhiLu_syncGuard';
 const USER_LOCAL_KEYS = [
   'riZhiLu_progress',
   'riZhiLu_reviewLog',
@@ -46,11 +48,142 @@ function clearUserLocalData() {
   USER_LOCAL_KEYS.forEach(key => localStorage.removeItem(key));
 }
 
-// 新注册账号：保留游客本地进度，但清除上一位已登录用户的数据。
+function readJSON(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    console.warn('[Supabase] 本地数据解析失败：' + key, e);
+    return fallback;
+  }
+}
+
+function writeJSON(key, value) {
+  localStorage.setItem(key, JSON.stringify(value));
+}
+
+function normalizeIndices(values) {
+  const list = Array.isArray(values) ? values : [];
+  const normalized = typeof normalizeIdiomIndices === 'function'
+    ? normalizeIdiomIndices(list)
+    : list.map(Number).filter(Number.isInteger);
+  return Array.from(new Set(normalized));
+}
+
+function mergeIndices(localValues, cloudValues) {
+  return normalizeIndices((normalizeIndices(localValues)).concat(normalizeIndices(cloudValues)));
+}
+
+function maxTimestamp(a, b) {
+  const av = Number(a) || 0;
+  const bv = Number(b) || 0;
+  if (!av) return bv;
+  if (!bv) return av;
+  return Math.max(av, bv);
+}
+
+function earliestTimestamp(a, b) {
+  const av = Number(a) || 0;
+  const bv = Number(b) || 0;
+  if (!av) return bv;
+  if (!bv) return av;
+  return Math.min(av, bv);
+}
+
+function mergeReviewLogs(localLog, cloudRows) {
+  const merged = Object.assign({}, localLog || {});
+  (cloudRows || []).forEach(row => {
+    const key = String(row.idiom_id);
+    const local = merged[key] || {};
+    const cloud = {
+      firstLearn: row.first_learn_time ? Date.parse(row.first_learn_time) : null,
+      lastReview: row.last_review_time ? Date.parse(row.last_review_time) : null,
+      reviewCount: Number(row.review_count) || 0
+    };
+    merged[key] = Object.assign({}, cloud, local, {
+      firstLearn: earliestTimestamp(local.firstLearn, cloud.firstLearn) || null,
+      lastReview: maxTimestamp(local.lastReview, cloud.lastReview) || null,
+      reviewCount: Math.max(Number(local.reviewCount) || 0, cloud.reviewCount),
+      updatedAt: maxTimestamp(local.updatedAt, row.updated_at ? Date.parse(row.updated_at) : null) || null
+    });
+  });
+  return merged;
+}
+
+function mergePlan(localPlan, cloudPlan) {
+  const local = localPlan && typeof localPlan === 'object' ? localPlan : {};
+  const cloud = cloudPlan && typeof cloudPlan === 'object' ? cloudPlan : {};
+  const merged = Object.assign({}, cloud, local);
+  if (Array.isArray(local.selectedPacks) || Array.isArray(cloud.selectedPacks)) {
+    merged.selectedPacks = Array.from(new Set((Array.isArray(local.selectedPacks) ? local.selectedPacks : [])
+      .concat(Array.isArray(cloud.selectedPacks) ? cloud.selectedPacks : [])));
+  }
+  if (Array.isArray(local.ignoredIndices) || Array.isArray(cloud.ignoredIndices)) {
+    merged.ignoredIndices = mergeIndices(local.ignoredIndices, cloud.ignoredIndices);
+  }
+  const localMemory = local.reviewMemory && typeof local.reviewMemory === 'object' ? local.reviewMemory : {};
+  const cloudMemory = cloud.reviewMemory && typeof cloud.reviewMemory === 'object' ? cloud.reviewMemory : {};
+  const memory = Object.assign({}, cloudMemory);
+  Object.keys(localMemory).forEach(key => {
+    const l = localMemory[key] || {};
+    const c = memory[key] || {};
+    memory[key] = (Number(l.updatedAt) || 0) >= (Number(c.updatedAt) || 0)
+      ? Object.assign({}, c, l)
+      : Object.assign({}, l, c);
+  });
+  if (Object.keys(memory).length) merged.reviewMemory = memory;
+  return merged;
+}
+
+function mergeFavorites(localValues, cloudValues) {
+  return Array.from(new Set((Array.isArray(localValues) ? localValues : [])
+    .concat(Array.isArray(cloudValues) ? cloudValues : [])));
+}
+
+function mergeDaily(localDaily, cloudDaily) {
+  const merged = Object.assign({}, cloudDaily && typeof cloudDaily === 'object' ? cloudDaily : {});
+  const local = localDaily && typeof localDaily === 'object' ? localDaily : {};
+  Object.keys(local).forEach(date => {
+    const l = local[date] || {};
+    const c = merged[date] || {};
+    const learnedIndices = mergeIndices(l.learnedIndices, c.learnedIndices);
+    const reviewedIndices = mergeIndices(l.reviewedIndices, c.reviewedIndices);
+    merged[date] = Object.assign({}, c, l, {
+      learnedIndices,
+      reviewedIndices,
+      learned: Math.max(Number(l.learned) || 0, Number(c.learned) || 0, learnedIndices.length),
+      reviewed: Math.max(Number(l.reviewed) || 0, Number(c.reviewed) || 0, reviewedIndices.length),
+      learnRewardGiven: !!(l.learnRewardGiven || c.learnRewardGiven),
+      reviewRewardGiven: !!(l.reviewRewardGiven || c.reviewRewardGiven)
+    });
+  });
+  return merged;
+}
+
+function setSyncBlocked(userId, blocked) {
+  if (blocked) localStorage.setItem(SYNC_GUARD_KEY, userId);
+  else if (localStorage.getItem(SYNC_GUARD_KEY) === userId) localStorage.removeItem(SYNC_GUARD_KEY);
+}
+
+function assertCanUpload(userId) {
+  if (_loadingCloudFor === userId) {
+    throw new Error('云端恢复进行中，已暂停上传以保护数据');
+  }
+  const owner = getLocalOwner();
+  if (owner && owner !== userId) {
+    throw new Error('本地数据属于其他账号，请先完成云端恢复');
+  }
+  if (localStorage.getItem(SYNC_GUARD_KEY) === userId) {
+    throw new Error('云端恢复尚未成功，已暂停上传以保护数据');
+  }
+}
+
+// 新注册账号：保留游客本地数据；若明确来自另一位账号则先清空。
 function prepareNewAccount(userId) {
   const previousOwner = getLocalOwner();
   if (previousOwner && previousOwner !== userId) clearUserLocalData();
-  localStorage.removeItem('riZhiLu_profile');
+  localStorage.removeItem(SYNC_OWNER_KEY);
+  localStorage.removeItem(SYNC_GUARD_KEY);
 }
 
 // ---------- 加载 Supabase JS SDK ----------
@@ -69,6 +202,7 @@ function loadSupabaseSDK() {
 // ---------- 初始化 ----------
 let _sbClient = null;
 let _sbReady = null;   // Promise，外部等待这个
+let _loadingCloudFor = null; // 云端恢复进行中时暂停上传，避免旧本地数据覆盖云端
 
 function initSupabase() {
   if (_sbReady) return _sbReady;
@@ -175,8 +309,16 @@ async function resendConfirmation(email) {
 // ---------- 登出 ----------
 async function signOut() {
   await initSupabase();
+  // 退出前先完整备份；若失败则保持登录，避免清掉尚未上传的学习数据。
+  await saveCloudData();
   const { error } = await _sbClient.auth.signOut();
-  if (error) console.warn('[Supabase] signOut 错误', error);
+  if (error) throw new Error(error.message || '退出登录失败');
+  clearUserLocalData();
+  localStorage.removeItem(SYNC_OWNER_KEY);
+  localStorage.removeItem(SYNC_GUARD_KEY);
+  if (typeof state !== 'undefined' && state) state.done = [];
+  if (typeof updateProgress === 'function') updateProgress();
+  console.log('[Supabase] 已退出登录并清理本机账号数据');
 }
 
 // ---------- 专用同步：个人资料 ----------
@@ -185,6 +327,7 @@ async function saveProfileCloud(profile) {
   await initSupabase();
   const user = await getUser();
   if (!user) throw new Error('未登录，无法同步个人资料');
+  assertCanUpload(user.id);
 
   const { error } = await _sbClient
     .from('user_settings')
@@ -205,8 +348,9 @@ async function syncProgressCloud() {
   await initSupabase();
   const user = await getUser();
   if (!user) return false;
+  assertCanUpload(user.id);
 
-  const progress = JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
+  const progress = normalizeIndices(readJSON('riZhiLu_progress', []));
   if (!progress.length) return true;
 
   const rows = progress.map(idiomId => ({
@@ -232,10 +376,11 @@ async function saveCloudData() {
   if (!user) throw new Error('未登录，无法同步');
 
   const userId = user.id;
+  assertCanUpload(userId);
   const errors = [];
 
   // 1. 学习进度  riZhiLu_progress  →  table: user_progress
-  const progress = JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
+  const progress = normalizeIndices(readJSON('riZhiLu_progress', []));
   if (progress.length > 0) {
     const rows = progress.map(idiomId => ({
       user_id: userId,
@@ -250,7 +395,7 @@ async function saveCloudData() {
   }
 
   // 2. 复习日志  riZhiLu_reviewLog  →  table: user_review_log
-  const reviewLog = JSON.parse(localStorage.getItem('riZhiLu_reviewLog') || '{}');
+  const reviewLog = readJSON('riZhiLu_reviewLog', {});
   const logEntries = Object.entries(reviewLog).map(([idiomId, log]) => {
     // 读取本地真实字段名 firstLearn/lastReview（毫秒时间戳），兼容旧字段名 firstLearnTime/lastReviewTime
     const fl = (log.firstLearn != null) ? log.firstLearn : log.firstLearnTime;
@@ -331,19 +476,48 @@ async function saveCloudData() {
     else console.log('[Supabase] 上传个人资料完成');
   }
 
+  // 7. 每日学习统计  riZhiLu_daily（按日期合并，避免跨设备丢失）
+  const daily = localStorage.getItem('riZhiLu_daily');
+  if (daily) {
+    const { error } = await _sbClient
+      .from('user_settings')
+      .upsert({
+        user_id: userId,
+        setting_key: 'daily',
+        setting_value: daily,
+        updated_at: new Date().toISOString()
+      }, { onConflict: ['user_id', 'setting_key'] });
+    if (error) errors.push('每日统计：' + error.message);
+  }
+
+  // 8. 资料奖励标记  riZhiLu_profileReward
+  const profileReward = localStorage.getItem('riZhiLu_profileReward');
+  if (profileReward) {
+    const { error } = await _sbClient
+      .from('user_settings')
+      .upsert({
+        user_id: userId,
+        setting_key: 'profileReward',
+        setting_value: JSON.stringify(true),
+        updated_at: new Date().toISOString()
+      }, { onConflict: ['user_id', 'setting_key'] });
+    if (error) errors.push('资料奖励标记：' + error.message);
+  }
+
   if (errors.length) {
     throw new Error('云端同步失败：' + errors.join('；'));
   }
   markLocalOwner(userId);
+  localStorage.removeItem(SYNC_GUARD_KEY);
   console.log('[Supabase] 云端备份完成');
 }
 
-// ---------- 从云端下载数据（保护型覆写）----------
+// ---------- 从云端下载并与本地数据合并 ----------
 //  调用时机：登录成功、应用启动、用户手动“从云端恢复”
-//  保护逻辑：
-//    - 无归属标记：视为老版本遗留数据，云端缺失项也保留，随后自动补传
+//  策略：
 //    - 明确切换用户：清空上一位用户数据，只使用当前账号云端数据
-//    - 同一用户：学习进度/复习日志合并保护，设置项以云端为准
+//    - 游客/同一账号：学习进度取并集，复习日志按次数与时间合并
+//    - 设置：保留游客期间的有效本地修改，收藏/每日统计取并集
 async function loadCloudData() {
   await initSupabase();
   const user = await getUser();
@@ -354,93 +528,125 @@ async function loadCloudData() {
   const switchedUser = !!previousOwner && previousOwner !== userId;
   let loadedCount = 0;
 
-  // 先完成全部查询，再修改本地；任何一步失败都不破坏现有数据。
-  const { data: progressData, error: pErr } = await _sbClient
-    .from('user_progress')
-    .select('idiom_id')
-    .eq('user_id', userId);
-  if (pErr) throw new Error(pErr.message || '学习进度加载失败');
+  // 先完成全部查询，再修改本地；任何一步失败都不破坏现有数据，并暂停后续上传。
+  _loadingCloudFor = userId;
+  try {
+    const { data: progressData, error: pErr } = await _sbClient
+      .from('user_progress')
+      .select('idiom_id')
+      .eq('user_id', userId);
+    if (pErr) throw new Error(pErr.message || '学习进度加载失败');
 
-  const { data: reviewData, error: rErr } = await _sbClient
-    .from('user_review_log')
-    .select('*')
-    .eq('user_id', userId);
-  if (rErr) throw new Error(rErr.message || '复习日志加载失败');
+    const { data: reviewData, error: rErr } = await _sbClient
+      .from('user_review_log')
+      .select('*')
+      .eq('user_id', userId);
+    if (rErr) throw new Error(rErr.message || '复习日志加载失败');
 
-  const { data: settingsData, error: sErr } = await _sbClient
-    .from('user_settings')
-    .select('*')
-    .eq('user_id', userId);
-  if (sErr) throw new Error(sErr.message || '设置加载失败');
+    const { data: settingsData, error: sErr } = await _sbClient
+      .from('user_settings')
+      .select('*')
+      .eq('user_id', userId);
+    if (sErr) throw new Error(sErr.message || '设置加载失败');
 
-  // 只有确认切换到另一位用户时，才清空本地残留。
-  if (switchedUser) clearUserLocalData();
+    if (switchedUser) clearUserLocalData();
 
-  // 1. 学习进度
-  if (progressData && progressData.length > 0) {
-    const cloudIds = progressData.map(r => r.idiom_id);
-    const localProgress = switchedUser ? [] : JSON.parse(localStorage.getItem('riZhiLu_progress') || '[]');
-    const normalizedCloud = typeof normalizeIdiomIndices === 'function' ? normalizeIdiomIndices(cloudIds) : cloudIds;
-    const normalizedLocal = switchedUser ? [] : (typeof normalizeIdiomIndices === 'function' ? normalizeIdiomIndices(localProgress) : localProgress);
-    if (switchedUser || normalizedCloud.length >= normalizedLocal.length) {
-      localStorage.setItem('riZhiLu_progress', JSON.stringify(normalizedCloud));
-      if (typeof state !== 'undefined') state.done = normalizedCloud.slice();
-      loadedCount += normalizedCloud.length;
-      console.log(`[Supabase] 恢复进度：${normalizedCloud.length} 条（本地 ${normalizedLocal.length} 条）`);
-    } else {
-      console.log('[Supabase] 跳过进度恢复：云端 ' + normalizedCloud.length + ' 条 < 本地 ' + normalizedLocal.length + ' 条');
+    // 1. 学习进度：始终按 ID 取并集，不再比较数量。
+    const cloudProgress = normalizeIndices((progressData || []).map(r => r.idiom_id));
+    const localProgress = switchedUser ? [] : normalizeIndices(readJSON('riZhiLu_progress', []));
+    const mergedProgress = switchedUser ? cloudProgress : mergeIndices(localProgress, cloudProgress);
+    writeJSON('riZhiLu_progress', mergedProgress);
+    if (typeof state !== 'undefined' && state) state.done = mergedProgress.slice();
+    loadedCount += mergedProgress.length;
+    console.log(`[Supabase] 合并进度：本地 ${localProgress.length} + 云端 ${cloudProgress.length} → ${mergedProgress.length} 条`);
+
+    // 2. 复习日志：保留最早学习时间、最近复习时间、最大复习次数及本地自适应字段。
+    const localLog = switchedUser ? {} : readJSON('riZhiLu_reviewLog', {});
+    const mergedLog = mergeReviewLogs(localLog, reviewData || []);
+    writeJSON('riZhiLu_reviewLog', mergedLog);
+    loadedCount += Object.keys(mergedLog).length;
+
+    // 3. 设置项：先解析，再按类型合并。
+    const settings = {};
+    (settingsData || []).forEach(row => { settings[row.setting_key] = row.setting_value; });
+    const parseSetting = (key, fallback) => {
+      if (settings[key] == null) return fallback;
+      try { return JSON.parse(settings[key]); } catch (e) { return fallback; }
+    };
+
+    const localPlan = switchedUser ? null : readJSON('riZhiLu_plan', null);
+    const cloudPlan = parseSetting('plan', null);
+    if (localPlan || cloudPlan) writeJSON('riZhiLu_plan', mergePlan(localPlan, cloudPlan));
+
+    const localFavoritesValue = switchedUser ? [] : readJSON('riZhiLu_favorites', []);
+    const cloudFavoritesValue = parseSetting('favorites', []);
+    const localFavorites = Array.isArray(localFavoritesValue) ? localFavoritesValue : [];
+    const cloudFavorites = Array.isArray(cloudFavoritesValue) ? cloudFavoritesValue : [];
+    if (localFavorites.length || cloudFavorites.length || settings.favorites != null) {
+      writeJSON('riZhiLu_favorites', mergeFavorites(localFavorites, cloudFavorites));
     }
-  }
 
-  // 2. 复习日志（同一用户合并保护；切换用户时只使用云端）
-  if (reviewData && reviewData.length > 0) {
-    const cloudLog = {};
-    reviewData.forEach(r => {
-      cloudLog[r.idiom_id] = {
-        firstLearn: r.first_learn_time ? Date.parse(r.first_learn_time) : Date.now(),
-        lastReview: r.last_review_time ? Date.parse(r.last_review_time) : null,
-        reviewCount: r.review_count || 0
-      };
-    });
-    const localLog = switchedUser ? {} : JSON.parse(localStorage.getItem('riZhiLu_reviewLog') || '{}');
-    Object.keys(localLog).forEach(k => {
-      const l = localLog[k];
-      if (!l) return;
-      const c = cloudLog[k];
-      if (!c) cloudLog[k] = l;
-      else if ((l.reviewCount || 0) > (c.reviewCount || 0)) cloudLog[k] = l;
-    });
-    localStorage.setItem('riZhiLu_reviewLog', JSON.stringify(cloudLog));
-    loadedCount += Object.keys(cloudLog).length;
-    console.log('[Supabase] 恢复复习日志（含合并保护）：' + Object.keys(cloudLog).length + ' 条');
-  }
+    const localYueliValue = switchedUser ? null : readJSON('riZhiLu_yueli', null);
+    const cloudYueliValue = parseSetting('yueli', null);
+    const localYueli = localYueliValue && typeof localYueliValue === 'object' ? localYueliValue : null;
+    const cloudYueli = cloudYueliValue && typeof cloudYueliValue === 'object' ? cloudYueliValue : null;
+    if (localYueli || cloudYueli) {
+      const mergedYueli = Object.assign({}, cloudYueli || {}, localYueli || {});
+      // 余额取较大值，避免游客奖励或另一台设备的未同步奖励被直接抹掉。
+      const balanceKeys = ['balance', 'exp', 'total', 'amount', 'streakDay'];
+      balanceKeys.forEach(key => {
+        if (localYueli && cloudYueli && key in localYueli && key in cloudYueli) {
+          mergedYueli[key] = Math.max(Number(localYueli[key]) || 0, Number(cloudYueli[key]) || 0);
+        }
+      });
+      mergedYueli.lastLoginDate = String(localYueli && localYueli.lastLoginDate || '')
+        .localeCompare(String(cloudYueli && cloudYueli.lastLoginDate || '')) >= 0
+        ? (localYueli && localYueli.lastLoginDate || '')
+        : (cloudYueli && cloudYueli.lastLoginDate || '');
+      mergedYueli.weekDays = Array.from(new Set((Array.isArray(localYueli && localYueli.weekDays) ? localYueli.weekDays : [])
+        .concat(Array.isArray(cloudYueli && cloudYueli.weekDays) ? cloudYueli.weekDays : []))).sort();
+      writeJSON('riZhiLu_yueli', mergedYueli);
+    }
 
-  // 3. 设置项
-  const USER_SETTING_MAP = {
-    plan:    'riZhiLu_plan',
-    yueli:   'riZhiLu_yueli',
-    favorites: 'riZhiLu_favorites',
-    profile: 'riZhiLu_profile'
-  };
-  const foundKeys = {};
-  if (settingsData && settingsData.length > 0) {
-    settingsData.forEach(row => {
-      const localKey = USER_SETTING_MAP[row.setting_key];
-      if (localKey) {
-        localStorage.setItem(localKey, row.setting_value);
-        foundKeys[row.setting_key] = true;
+    const localProfile = switchedUser ? null : readJSON('riZhiLu_profile', null);
+    const cloudProfile = parseSetting('profile', null);
+    if (localProfile || cloudProfile) {
+      const mergedProfile = Object.assign({}, cloudProfile || {});
+      // 仅游客/同账号的本地非空字段覆盖云端，空字段不抹掉已有资料。
+      if (localProfile && typeof localProfile === 'object') {
+        Object.keys(localProfile).forEach(key => {
+          if (localProfile[key] !== '' && localProfile[key] != null) mergedProfile[key] = localProfile[key];
+        });
       }
-    });
-    console.log('[Supabase] 恢复设置：' + settingsData.length + ' 项');
-  }
+      writeJSON('riZhiLu_profile', mergedProfile);
+    }
 
-  // 云端缺失项保留本地，稍后由 saveCloudData 补传；切换用户时已在上面清空。
-  // 老版本无归属标记时不写 owner，必须等全量上传成功后再确认归属。
-  if (previousOwner) markLocalOwner(userId);
-  if (typeof migrateDuplicateIdiomRecords === 'function') migrateDuplicateIdiomRecords();
-  if (typeof updateProgress === 'function') updateProgress();
-  console.log('[Supabase] 云端恢复完成，共恢复 ' + loadedCount + ' 条数据');
-  return loadedCount;
+    const localDailyValue = switchedUser ? {} : readJSON('riZhiLu_daily', {});
+    const cloudDailyValue = parseSetting('daily', {});
+    const localDaily = localDailyValue && typeof localDailyValue === 'object' ? localDailyValue : {};
+    const cloudDaily = cloudDailyValue && typeof cloudDailyValue === 'object' ? cloudDailyValue : {};
+    if (Object.keys(localDaily).length || Object.keys(cloudDaily).length || settings.daily != null) {
+      writeJSON('riZhiLu_daily', mergeDaily(localDaily, cloudDaily));
+    }
+
+    if (settings.profileReward != null || (!switchedUser && localStorage.getItem('riZhiLu_profileReward'))) {
+      localStorage.setItem('riZhiLu_profileReward', '1');
+    }
+
+    localStorage.removeItem(SYNC_GUARD_KEY);
+    if (previousOwner) markLocalOwner(userId);
+    if (typeof migrateDuplicateIdiomRecords === 'function') migrateDuplicateIdiomRecords();
+    if (typeof updateProgress === 'function') updateProgress();
+    if (typeof refreshYueliUI === 'function') refreshYueliUI();
+    if (typeof refreshLevelUI === 'function') refreshLevelUI();
+    console.log('[Supabase] 云端恢复与本地合并完成，共 ' + loadedCount + ' 条数据');
+    return loadedCount;
+  } catch (error) {
+    setSyncBlocked(userId, true);
+    throw error;
+  } finally {
+    if (_loadingCloudFor === userId) _loadingCloudFor = null;
+  }
 }
 
 // ---------- 轻量级：只拉取当前用户的个人资料 ----------

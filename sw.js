@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rizhi-v17';
+const CACHE_NAME = 'rizhi-v18';
 const ASSETS = [
   './index.html',
   './manifest.json',

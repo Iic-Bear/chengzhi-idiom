@@ -3245,7 +3245,7 @@
   <section class="screen" id="screen-plan">
     <div class="plan-header">
       <h2>学习计划</h2>
-      <button class="btn-secondary" onclick="playNavSound();showScreen('home')">← 返回</button>
+      <button class="btn-secondary" onclick="playNavSound();handleBack()">← 返回</button>
     </div>
 
     <!-- 今日进度 -->
@@ -3362,7 +3362,7 @@
   <section class="screen" id="screen-stat-list">
     <div class="plan-header">
       <h2 id="stat-list-title">—</h2>
-      <button class="btn-secondary" onclick="showScreen('plan')">← 返回</button>
+      <button class="btn-secondary" onclick="handleBack()">← 返回</button>
     </div>
     <div class="card-list" id="stat-card-list"></div>
     <div class="empty-state" id="stat-list-empty">
@@ -6015,6 +6015,8 @@ function initSfxToggle() {
 
 // ═══ 导航栈：记录页面层级，确保返回到最近上一级 ═══
 let navStack = [];
+const screenScrollPositions = Object.create(null);
+const pageScrollPositions = Object.create(null);
 
 function handleBack() {
   if (reviewState.isActive) {
@@ -6024,18 +6026,17 @@ function handleBack() {
   }
   packContext = null; // 清空卡包上下文
   detailBrowseMode = false; // 退出查阅模式
-  // 答题页/详情页/统计列表返回直接回上一级
-  if (state.screen === 'guess' || state.screen === 'detail' || state.screen === 'stat-list') {
+  // 答题流程始终结束并回首页；详情页、统计列表按导航栈返回最近上一级。
+  if (state.screen === 'guess') {
     navStack = [];
     showScreen('home', true);
-    // 确保复习角标刷新
     setTimeout(renderReviewPreview, 50);
     return;
   }
   if (navStack.length > 0) {
     showScreen(navStack.pop(), true);
   } else {
-    showScreen('home', true);
+    showScreen(state.screen === 'stat-list' ? 'plan' : 'home', true);
   }
 }
 
@@ -6334,6 +6335,12 @@ window.addEventListener('message', function(e) {
 });
 
 function showScreen(name, isBack) {
+  const previousName = state.screen;
+  const previousScreen = document.getElementById('screen-' + previousName);
+  if (previousName !== name) {
+    if (previousScreen) screenScrollPositions[previousName] = previousScreen.scrollTop || 0;
+    pageScrollPositions[previousName] = window.scrollY || document.documentElement.scrollTop || 0;
+  }
   // 离开详情页即退出查阅模式（覆盖底部导航等所有切页路径）
   if (name !== 'detail') detailBrowseMode = false;
   // 非返回且非 tab 切换时，push 当前页面到栈
@@ -6350,7 +6357,9 @@ function showScreen(name, isBack) {
     }
   }
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
-  document.getElementById('screen-' + name).classList.add('active');
+  const nextScreen = document.getElementById('screen-' + name);
+  if (!nextScreen) return;
+  nextScreen.classList.add('active');
   document.querySelectorAll('.nav-btn').forEach(b => {
     b.classList.remove('active');
     b.removeAttribute('aria-current');
@@ -6372,7 +6381,17 @@ function showScreen(name, isBack) {
   const navBar = document.querySelector('.bottom-nav');
   const showNav = ['home', 'collect', 'plan'].includes(name);
   navBar.classList.toggle('nav-hidden', !showNav);
-  state.screen = name; window.scrollTo(0, 0);
+  state.screen = name;
+  const hasSavedScroll = Object.prototype.hasOwnProperty.call(screenScrollPositions, name);
+  const restoreScroll = isBack && hasSavedScroll ? screenScrollPositions[name] : 0;
+  const hasSavedPageScroll = Object.prototype.hasOwnProperty.call(pageScrollPositions, name);
+  const restorePageScroll = isBack && hasSavedPageScroll ? pageScrollPositions[name] : 0;
+  nextScreen.scrollTop = restoreScroll;
+  window.scrollTo(0, restorePageScroll);
+  requestAnimationFrame(function() {
+    nextScreen.scrollTop = restoreScroll;
+    window.scrollTo(0, restorePageScroll);
+  });
   // 退出复习模式时恢复界面
   if (name === 'home') {
     if (reviewState.isActive) {
@@ -7615,12 +7634,13 @@ function showStatList(type) {
   titleEl.textContent = STAT_LIST_TITLES[type];
   // 归一化历史重复下标，并按首次学习顺序展示；同一成语只出现一次。
   let source = [];
-  if (type === 'total') source = state.done.slice();
+  if (type === 'total') source = Array.isArray(state.done) ? state.done.slice() : [];
   else if (type === 'today') source = getTodayLearnedIndices();
   else source = getTodayReviewedIndices();
   const seen = new Set();
   const indices = [];
-  source.forEach(idx => {
+  (Array.isArray(source) ? source : []).forEach(rawIndex => {
+    const idx = Number(rawIndex);
     const canonical = typeof getCanonicalIdiomIndex === 'function' ? getCanonicalIdiomIndex(idx) : idx;
     if (!Number.isInteger(canonical) || !IDIOMS[canonical] || seen.has(canonical)) return;
     seen.add(canonical);
@@ -7637,11 +7657,14 @@ function showStatList(type) {
     listEl.style.display = '';
     listEl.innerHTML = indices.map((idx, i) => {
       const idiom = IDIOMS[idx];
+      const tag = Array.isArray(idiom.tags) && idiom.tags[0] ? idiom.tags[0] : '成语';
+      const clue = typeof idiom.clue === 'string' && idiom.clue.trim() ? idiom.clue.trim() : '暂无线索';
+      const chars = Array.isArray(idiom.chars) ? idiom.chars : [];
       return `<div class="list-card" onclick="showDetail(${idx})" style="animation-delay:${Math.min(i, 8) * 0.04}s">
-        <div class="list-card-chars">${idiom.chars.map(c => `<div class="list-char">${c}</div>`).join('')}</div>
+        <div class="list-card-chars">${chars.map(c => `<div class="list-char">${escapeHtml(c)}</div>`).join('')}</div>
         <div class="list-card-meta">
-          <p class="list-card-tag">${idiom.tags[0]}</p>
-          <p class="list-card-hint">${idiom.clue.slice(0, 28)}…</p>
+          <p class="list-card-tag">${escapeHtml(tag)}</p>
+          <p class="list-card-hint">${escapeHtml(clue.slice(0, 28))}…</p>
         </div>
       </div>`;
     }).join('');
@@ -8669,12 +8692,19 @@ function renderEbbPreview(){
     });
   }
 
-  window.profileLogout = function() {
-    window.SupabaseSync.signOut().then(function(){
+  window.profileLogout = async function() {
+    try {
+      await window.SupabaseSync.signOut();
+      currentUser = window.currentUser = null;
       updateLoginUI();
+      refreshYueliUI();
+      refreshLevelUI();
       toggleProfilePanel(false);
-      showLoginToast('已退出登录');
-    });
+      showLoginToast('已退出登录，本机账号数据已清理');
+    } catch(e) {
+      console.warn('[Profile] 退出登录失败', e);
+      showLoginToast('退出登录失败：' + (e.message || '请稍后重试'));
+    }
   };
 
   // ===== 事件绑定 =====
@@ -8828,6 +8858,9 @@ function renderEbbPreview(){
         // 等待 Supabase SDK 初始化
         var session = await window.SupabaseSync.getSession();
         if (session) {
+          // 确认邮件可能在其他设备/浏览器打开：先清理明确的旧账号残留，
+          // 保留无归属的游客数据，再发奖励并上传。
+          window.SupabaseSync.prepareNewAccount(session.user.id);
           await updateLoginUI();
           // 新用户注册奖励（先发放到本地，再同步到云端）
           giveFirstLoginBonus();
@@ -8839,6 +8872,7 @@ function renderEbbPreview(){
           setTimeout(async function() {
             var s = await window.SupabaseSync.getSession();
             if (s) {
+              window.SupabaseSync.prepareNewAccount(s.user.id);
               await updateLoginUI();
               giveFirstLoginBonus();
               await window.SupabaseSync.saveCloudData();
