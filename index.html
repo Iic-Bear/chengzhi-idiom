@@ -3440,8 +3440,8 @@
   </div>
 </div>
 
-<script src="supabase-sync.js"></script>
-<!-- 成语数据动态并行加载（非阻塞） -->
+<script src="supabase-sync.js" defer></script>
+<!-- 成语数据动态并行加载（非阻塞；同步脚本延后执行，不阻塞数据请求） -->
 <script>
 (function loadDataFiles() {
   var total = 10, loaded = 0;
@@ -3922,53 +3922,82 @@ function getIllusPath(idiomId) {
 }
 
 /* ── 插图骨架屏渐进加载 ── */
+/* 只保留最近 12 张预加载对象，既让下一张秒开，也避免手机内存持续增长。 */
+var _illusCache = Object.create(null);
+var _illusCacheOrder = [];
+function rememberIllus(path, img) {
+  var pos = _illusCacheOrder.indexOf(path);
+  if (pos >= 0) _illusCacheOrder.splice(pos, 1);
+  _illusCache[path] = img;
+  _illusCacheOrder.push(path);
+  while (_illusCacheOrder.length > 12) delete _illusCache[_illusCacheOrder.shift()];
+}
+function preloadIllus(path) {
+  if (!path) return null;
+  if (_illusCache[path]) return _illusCache[path];
+  var img = new Image();
+  img.decoding = 'async';
+  img.onload = function() { rememberIllus(path, img); };
+  img.onerror = function() {
+    delete _illusCache[path];
+    var pos = _illusCacheOrder.indexOf(path);
+    if (pos >= 0) _illusCacheOrder.splice(pos, 1);
+  };
+  _illusCache[path] = img;
+  _illusCacheOrder.push(path);
+  img.src = path;
+  return img;
+}
+function mountIllus(container, img) {
+  img.classList.add('loaded-img');
+  container.innerHTML = '';
+  container.appendChild(img);
+}
 function loadIllusWithSkeleton(container, path) {
   if (!container || !path) return;
+  var ready = _illusCache[path];
+  if (ready && ready.complete && ready.naturalWidth > 0) {
+    mountIllus(container, ready);
+    return;
+  }
   container.innerHTML = '<div class="illus-skeleton"><svg width="36" height="36" viewBox="0 0 48 48" fill="none"><rect x="4" y="10" width="40" height="28" rx="2" stroke="#1A1209" stroke-width="3"/><circle cx="16" cy="20" r="4" stroke="#1A1209" stroke-width="2.5"/><path d="M4 30 L14 22 L22 30 L30 24 L44 34" stroke="#1A1209" stroke-width="2.5" stroke-linejoin="round"/></svg></div>';
-  var img = document.createElement('img');
+  var img = preloadIllus(path);
   img.alt = '插图';
   img.onload = function() {
-    img.classList.add('loaded-img');
-    container.innerHTML = '';
-    container.appendChild(img);
+    rememberIllus(path, img);
+    mountIllus(container, img);
   };
   img.onerror = function() {
     container.innerHTML = '<div class="illus-placeholder"><svg width="48" height="48" viewBox="0 0 48 48" fill="none"><rect x="4" y="10" width="40" height="28" rx="2" stroke="#1A1209" stroke-width="3"/><circle cx="16" cy="20" r="4" stroke="#1A1209" stroke-width="2.5"/><path d="M4 30 L14 22 L22 30 L30 24 L44 34" stroke="#1A1209" stroke-width="2.5" stroke-linejoin="round"/></svg><span>插图</span></div>';
   };
-  img.src = path;
 }
 function loadDetailIllusWithSkeleton(container, path) {
   if (!container || !path) return;
+  var ready = _illusCache[path];
+  if (ready && ready.complete && ready.naturalWidth > 0) {
+    mountIllus(container, ready);
+    return;
+  }
   container.innerHTML = '<div class="illus-skeleton" style="min-height:180px"><svg width="48" height="48" viewBox="0 0 48 48" fill="none"><rect x="4" y="10" width="40" height="28" rx="2" stroke="#1A1209" stroke-width="3"/><circle cx="16" cy="20" r="4" stroke="#1A1209" stroke-width="2.5"/><path d="M4 30 L14 22 L22 30 L30 24 L44 34" stroke="#1A1209" stroke-width="2.5" stroke-linejoin="round"/></svg></div>';
-  var img = document.createElement('img');
+  var img = preloadIllus(path);
   img.alt = '插图';
   img.onload = function() {
-    img.classList.add('loaded-img');
-    container.innerHTML = '';
-    container.appendChild(img);
+    rememberIllus(path, img);
+    mountIllus(container, img);
   };
   img.onerror = function() {
     container.innerHTML = '<div class="detail-illus-placeholder"><svg width="80" height="80" viewBox="0 0 80 80" fill="none"><rect x="8" y="16" width="64" height="48" rx="3" stroke="#1A1209" stroke-width="4"/><circle cx="28" cy="32" r="6" stroke="#1A1209" stroke-width="3"/><path d="M8 50 L24 36 L38 50 L52 40 L72 56" stroke="#1A1209" stroke-width="3" stroke-linejoin="round"/></svg><span>此处将呈现手绘插图</span></div>';
   };
-  img.src = path;
 }
 
-/* ── 插图预加载：答题/阅读时后台提前拉取后续插图，点"下一张"秒开 ── */
-var _prefetchedIllus = {};
+/* ── 插图预加载：首卡与下一张立即请求，不再等待 idle ── */
 function prefetchIllus(indices) {
-  var idle = window.requestIdleCallback || function(cb) { return setTimeout(cb, 1200); };
-  idle(function() {
+  setTimeout(function() {
     (indices || []).forEach(function(idx) {
       if (idx < 0 || idx >= IDIOMS.length || !IDIOMS[idx]) return;
-      var p = getIllusPath(IDIOMS[idx].id);
-      if (p && !_prefetchedIllus[p]) {
-        _prefetchedIllus[p] = true;
-        var im = new Image();
-        im.decoding = 'async';
-        im.src = p; /* 进浏览器缓存 + SW 缓存，正式打开时零等待 */
-      }
+      preloadIllus(getIllusPath(IDIOMS[idx].id));
     });
-  });
+  }, 0);
 }
 
 /* ═══ 卡包分类定义 ═══ */
@@ -5308,18 +5337,26 @@ function playSound(audio) {
   } catch(e) {}
 }
 function preloadSounds(essentialOnly) {
-  const essential = /cardtap\.wav|nav\.wav|correct\.wav|fail\.wav|hint\.wav$/i;
+  const essential = /(entry|album|deck|nav|cardtap|hint|correct|fail|flip)\.wav$/i;
   _soundAssets.forEach(function(audio) {
     if (!essentialOnly || essential.test(audio.src)) prepareSound(audio);
   });
 }
 (function setupSoundPreload() {
-  var idle = window.requestIdleCallback || function(cb) { return setTimeout(cb, 300); };
+  var started = false;
   function schedulePreload() {
-    idle(function() { preloadSounds(true); }, { timeout: 1200 });
+    if (started) return;
+    started = true;
+    /* 成语数据到位即预热高频音效，不再等待字体、图片等拖慢 load 事件。 */
+    preloadSounds(true);
+    /* 首图先行，其余低频音效稍后补齐，避免再次和插图抢带宽。 */
+    setTimeout(function() { preloadSounds(false); }, 800);
   }
-  if (document.readyState === 'complete') schedulePreload();
-  else window.addEventListener('load', schedulePreload, { once: true });
+  if (window._dataReady || document.readyState === 'complete') schedulePreload();
+  else {
+    document.addEventListener('chengyu-data-ready', schedulePreload, { once: true });
+    window.addEventListener('load', schedulePreload, { once: true });
+  }
 
   // 手指按下到 click 之间有数十毫秒，足够提前加载最高频的两种短音效。
   function primeGestureSounds() {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rizhi-v20';
+const CACHE_NAME = 'rizhi-v21';
 const ASSETS = [
   './index.html',
   './manifest.json',
@@ -19,11 +19,26 @@ const ASSETS = [
   // 音效不参与首屏预缓存：首次使用或空闲时按需下载并写入缓存。
 ];
 
-// Install: cache core assets
+// Install: 优先复用旧缓存，避免每次升版都重新下载全部成语数据。
 self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS))
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const oldCaches = (await caches.keys()).filter(key => key !== CACHE_NAME);
+    await Promise.all(ASSETS.map(async asset => {
+      const url = new URL(asset, self.location.href).href;
+      if (await cache.match(url)) return;
+      for (const key of oldCaches) {
+        const oldCache = await caches.open(key);
+        const cached = await oldCache.match(url);
+        if (cached) {
+          await cache.put(url, cached);
+          return;
+        }
+      }
+      const response = await fetch(url);
+      if (response.ok) await cache.put(url, response);
+    }));
+  })());
   self.skipWaiting();
 });
 
@@ -49,21 +64,26 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // HTML：优先获取最新版；慢网时 1 秒回退缓存，避免一直等网络。
+  // HTML：根路径、index.html 和带参数刷新共用同一个缓存键。
+  // 先尝试最新版；350ms 内没有网络结果就使用缓存，避免刷新被慢网拖住。
   if (event.request.destination === 'document' || url.pathname.endsWith('.html')) {
     event.respondWith((async () => {
-      const cached = await caches.match(event.request);
+      const isAppIndex = url.pathname === '/' || url.pathname.endsWith('/index.html');
+      const cacheKey = isAppIndex ? new URL('./index.html', self.location.href).href : event.request.url;
+      const cached = isAppIndex
+        ? await caches.match(cacheKey)
+        : await caches.match(event.request, { ignoreSearch: true });
       const network = fetch(event.request).then(response => {
         if (response.ok) {
           const clone = response.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+          caches.open(CACHE_NAME).then(cache => cache.put(cacheKey, clone));
         }
         return response;
       });
       if (!cached) return network;
       return Promise.race([
         network,
-        new Promise(resolve => setTimeout(() => resolve(cached), 1000))
+        new Promise(resolve => setTimeout(() => resolve(cached), 350))
       ]).catch(() => cached);
     })());
     return;
