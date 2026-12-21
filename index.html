@@ -8467,8 +8467,18 @@ function renderEbbPreview(){
         updateLoginUI();
         showLoginToast(cloudLoaded ? '登录成功' : '登录成功，云端同步暂不可用');
       } else {
-        await window.SupabaseSync.signUp(email, password);
+        var signupData = await window.SupabaseSync.signUp(email, password);
         loginError.textContent = '';
+        // Supabase 为防止邮箱枚举，对已注册邮箱可能返回“伪造用户 + 空 identities”，
+        // 且不会创建 Session。不能把它误判为“新用户等待邮件确认”。
+        var signupUser = signupData && signupData.user;
+        if (!(signupData && signupData.session) && signupUser &&
+            Array.isArray(signupUser.identities) && signupUser.identities.length === 0) {
+          if (!isLoginMode) window.toggleLoginMode();
+          loginError.textContent = '该邮箱已注册，请直接登录';
+          if (loginPassword) loginPassword.focus();
+          return;
+        }
         // 尝试获取 session：如果 Supabase 关闭了邮箱确认，注册后直接有 session
         var session = await window.SupabaseSync.getSession();
         if (session) {
