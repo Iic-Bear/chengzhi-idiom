@@ -5307,13 +5307,16 @@ function playSound(audio) {
     if (pending && pending.catch) pending.catch(function(){});
   } catch(e) {}
 }
-function preloadSounds() {
-  _soundAssets.forEach(prepareSound);
+function preloadSounds(essentialOnly) {
+  const essential = /cardtap\.wav|nav\.wav|correct\.wav|fail\.wav|hint\.wav$/i;
+  _soundAssets.forEach(function(audio) {
+    if (!essentialOnly || essential.test(audio.src)) prepareSound(audio);
+  });
 }
 (function setupSoundPreload() {
   var idle = window.requestIdleCallback || function(cb) { return setTimeout(cb, 300); };
   function schedulePreload() {
-    idle(function() { preloadSounds(); }, { timeout: 1200 });
+    idle(function() { preloadSounds(true); }, { timeout: 1200 });
   }
   if (document.readyState === 'complete') schedulePreload();
   else window.addEventListener('load', schedulePreload, { once: true });

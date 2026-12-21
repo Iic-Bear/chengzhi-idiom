@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rizhi-v19';
+const CACHE_NAME = 'rizhi-v20';
 const ASSETS = [
   './index.html',
   './manifest.json',
@@ -15,23 +15,8 @@ const ASSETS = [
   './chengyu-data-7.js',
   './chengyu-data-8.js',
   './chengyu-data-9.js',
-  './chengyu-data-10.js',
-  './sfx/entry.wav',
-  './sfx/album.wav',
-  './sfx/deck.wav',
-  './sfx/nav.wav',
-  './sfx/cardtap.wav',
-  './sfx/hint.wav',
-  './sfx/correct.wav',
-  './sfx/fail.wav',
-  './sfx/fav.wav',
-  './sfx/dull.wav',
-  './sfx/book.wav',
-  './sfx/empty_review.wav',
-  './sfx/fav_book.wav',
-  './sfx/flip.wav',
-  './sfx/stamp.wav',
-  './sfx/soft.wav',
+  './chengyu-data-10.js'
+  // 音效不参与首屏预缓存：首次使用或空闲时按需下载并写入缓存。
 ];
 
 // Install: cache core assets
@@ -64,17 +49,23 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // HTML (index.html): network-first to always show latest version
+  // HTML：优先获取最新版；慢网时 1 秒回退缓存，避免一直等网络。
   if (event.request.destination === 'document' || url.pathname.endsWith('.html')) {
-    event.respondWith(
-      fetch(event.request).then(response => {
+    event.respondWith((async () => {
+      const cached = await caches.match(event.request);
+      const network = fetch(event.request).then(response => {
         if (response.ok) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
         }
         return response;
-      }).catch(() => caches.match(event.request))
-    );
+      });
+      if (!cached) return network;
+      return Promise.race([
+        network,
+        new Promise(resolve => setTimeout(() => resolve(cached), 1000))
+      ]).catch(() => cached);
+    })());
     return;
   }
 
