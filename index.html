@@ -23,7 +23,15 @@
 <meta name="twitter:title" content="成知·格物致知">
 <meta name="twitter:description" content="温暖的成语学习工具。拼字选卡、印章查证、艾宾浩斯复习，像翻纸质书一样学成语。">
 <meta name="twitter:image" content="https://iic-bear.github.io/chengzhi-idiom/icons/icon-512.png">
-<link rel="manifest" href="manifest.json">
+<!-- manifest 在首屏 load 后加载，避免慢网拉长加载事件 -->
+<script>
+window.addEventListener('load', function() {
+  var manifest = document.createElement('link');
+  manifest.rel = 'manifest';
+  manifest.href = 'manifest.json';
+  document.head.appendChild(manifest);
+}, { once: true });
+</script>
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -3937,7 +3945,10 @@ function preloadIllus(path) {
   if (_illusCache[path]) return _illusCache[path];
   var img = new Image();
   img.decoding = 'async';
-  img.onload = function() { rememberIllus(path, img); };
+  img.onload = function() {
+    rememberIllus(path, img);
+    document.dispatchEvent(new CustomEvent('chengyu-illus-ready'));
+  };
   img.onerror = function() {
     delete _illusCache[path];
     var pos = _illusCacheOrder.indexOf(path);
@@ -5310,7 +5321,7 @@ function renderReviewPreview() {
 }
 
 // 开始复习模式（使用缓存的列表，确保和封面一致）
-/* 音效延迟加载：首屏不抢占带宽，首屏完成后空闲预载；首次手势先预热高频点击声。 */
+/* 音效延迟加载：首屏仅预热点击/导航声，其余按优先级低并发补齐。 */
 const _soundAssets = [];
 function createSound(src) {
   const audio = new Audio();
@@ -5336,38 +5347,50 @@ function playSound(audio) {
     if (pending && pending.catch) pending.catch(function(){});
   } catch(e) {}
 }
-function preloadSounds(essentialOnly) {
-  const essential = /(entry|album|deck|nav|cardtap|hint|correct|fail|flip)\.wav$/i;
+/* 音效预热队列：最多同时下载 2 个，避免 16 个音频与首图抢带宽。 */
+const _soundPreloadQueue = [];
+let _soundPreloadActive = 0;
+let _soundGestureQueued = false;
+let _soundEssentialQueued = false;
+let _soundAllQueued = false;
+
+function queueSoundPreload(audio) {
+  if (!audio || audio.__czPrepared) return;
+  if (_soundPreloadQueue.indexOf(audio) >= 0) return;
+  _soundPreloadQueue.push(audio);
+  pumpSoundPreload();
+}
+function pumpSoundPreload() {
+  while (_soundPreloadActive < 2 && _soundPreloadQueue.length) {
+    const audio = _soundPreloadQueue.shift();
+    if (!audio || audio.__czPrepared) continue;
+    _soundPreloadActive++;
+    let finished = false;
+    let timeoutId = null;
+    const done = function() {
+      if (finished) return;
+      finished = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      audio.removeEventListener('canplaythrough', done);
+      audio.removeEventListener('error', done);
+      _soundPreloadActive--;
+      pumpSoundPreload();
+    };
+    audio.addEventListener('canplaythrough', done, { once: true });
+    audio.addEventListener('error', done, { once: true });
+    timeoutId = setTimeout(done, 5000);
+    prepareSound(audio);
+  }
+}
+function preloadSounds(mode) {
+  const gesture = /(cardtap|nav)\.wav$/i;
+  const essential = /(entry|album|deck|hint|correct|fail|flip)\.wav$/i;
   _soundAssets.forEach(function(audio) {
-    if (!essentialOnly || essential.test(audio.src)) prepareSound(audio);
+    if (mode === 'gesture' && !gesture.test(audio.src)) return;
+    if (mode === 'essential' && !essential.test(audio.src)) return;
+    queueSoundPreload(audio);
   });
 }
-(function setupSoundPreload() {
-  var started = false;
-  function schedulePreload() {
-    if (started) return;
-    started = true;
-    /* 成语数据到位即预热高频音效，不再等待字体、图片等拖慢 load 事件。 */
-    preloadSounds(true);
-    /* 首图先行，其余低频音效稍后补齐，避免再次和插图抢带宽。 */
-    setTimeout(function() { preloadSounds(false); }, 800);
-  }
-  if (window._dataReady || document.readyState === 'complete') schedulePreload();
-  else {
-    document.addEventListener('chengyu-data-ready', schedulePreload, { once: true });
-    window.addEventListener('load', schedulePreload, { once: true });
-  }
-
-  // 手指按下到 click 之间有数十毫秒，足够提前加载最高频的两种短音效。
-  function primeGestureSounds() {
-    _soundAssets.forEach(function(audio) {
-      if (/cardtap\.wav|nav\.wav$/i.test(audio.src)) prepareSound(audio);
-    });
-  }
-  window.addEventListener('pointerdown', primeGestureSounds, { capture: true, once: true, passive: true });
-  window.addEventListener('touchstart', primeGestureSounds, { once: true, passive: true });
-  window.addEventListener('keydown', primeGestureSounds, { capture: true, once: true });
-})();
 
 /* 入口音效 */
 const ENTRY_SOUND_SRC = 'sfx/entry.wav';
@@ -5565,6 +5588,44 @@ function playEmptyReviewSound() {
   correctSound, failSound, favSound, dullSound, bookSound, emptyReviewSound,
   favBookSound, flipSound, stampSound, softSound
 ].forEach(function(audio) { audio.volume = 1; });
+
+/* 所有 Audio 对象创建后再启动预热，避免数据先于音效对象就绪时预热空列表。 */
+(function setupSoundPreload() {
+  function queueGestureSounds() {
+    if (_soundGestureQueued) return;
+    _soundGestureQueued = true;
+    preloadSounds('gesture');
+  }
+  function queueEssentialSounds() {
+    if (_soundEssentialQueued) return;
+    _soundEssentialQueued = true;
+    preloadSounds('essential');
+  }
+  function queueAllSounds() {
+    if (_soundAllQueued) return;
+    _soundAllQueued = true;
+    preloadSounds('all');
+  }
+
+  if (window._dataReady) queueGestureSounds();
+  else document.addEventListener('chengyu-data-ready', queueGestureSounds, { once: true });
+  document.addEventListener('chengyu-illus-ready', queueEssentialSounds, { once: true });
+  window.addEventListener('load', function() {
+    queueEssentialSounds();
+    /* 首屏交互可用后，再补齐低频音效；队列仍限制为 2 并发。 */
+    setTimeout(queueAllSounds, 300);
+  }, { once: true });
+
+  // 手指按下到 click 之间有数十毫秒，足够提前加载最高频的两种短音效。
+  function primeGestureSounds() {
+    _soundAssets.forEach(function(audio) {
+      if (/(cardtap|nav)\.wav$/i.test(audio.src)) prepareSound(audio);
+    });
+  }
+  window.addEventListener('pointerdown', primeGestureSounds, { capture: true, once: true, passive: true });
+  window.addEventListener('touchstart', primeGestureSounds, { once: true, passive: true });
+  window.addEventListener('keydown', primeGestureSounds, { capture: true, once: true });
+})();
 
 /* ── 全局按钮音效补全 ── */
 /* 对没有显式音效调用的可交互元素，统一播放选字卡音效 */
@@ -8980,8 +9041,11 @@ function renderEbbPreview(){
     });
   }
   window.addEventListener('load', function() {
-    if (window.requestIdleCallback) requestIdleCallback(startSessionCheck, { timeout: 2500 });
-    else setTimeout(startSessionCheck, 300);
+    /* 先让首图、点击声和首次操作完成，再加载 Supabase SDK 并恢复云端数据。 */
+    setTimeout(function() {
+      if (window.requestIdleCallback) requestIdleCallback(startSessionCheck, { timeout: 1200 });
+      else startSessionCheck();
+    }, 1500);
   }, { once: true });
 
 })();

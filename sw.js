@@ -1,4 +1,4 @@
-const CACHE_NAME = 'rizhi-v21';
+const CACHE_NAME = 'rizhi-v22';
 const ASSETS = [
   './index.html',
   './manifest.json',
@@ -19,22 +19,27 @@ const ASSETS = [
   // 音效不参与首屏预缓存：首次使用或空闲时按需下载并写入缓存。
 ];
 
-// Install: 优先复用旧缓存，避免每次升版都重新下载全部成语数据。
+// Install: 代码与数据必须取最新版；只复用体积大且稳定的音效缓存。
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     const oldCaches = (await caches.keys()).filter(key => key !== CACHE_NAME);
+
+    // 音效文件不随页面逻辑变化，迁移旧缓存可保持更新后即时播放。
+    await Promise.all(oldCaches.map(async key => {
+      const oldCache = await caches.open(key);
+      const audioKeys = await oldCache.keys();
+      await Promise.all(audioKeys
+        .filter(request => new URL(request.url).pathname.includes('/sfx/'))
+        .map(async request => {
+          const cached = await oldCache.match(request);
+          if (cached) await cache.put(request, cached);
+        }));
+    }));
+
+    // HTML、同步脚本和成语数据重新获取，避免把旧版本内容复制进新缓存。
     await Promise.all(ASSETS.map(async asset => {
       const url = new URL(asset, self.location.href).href;
-      if (await cache.match(url)) return;
-      for (const key of oldCaches) {
-        const oldCache = await caches.open(key);
-        const cached = await oldCache.match(url);
-        if (cached) {
-          await cache.put(url, cached);
-          return;
-        }
-      }
       const response = await fetch(url);
       if (response.ok) await cache.put(url, response);
     }));
