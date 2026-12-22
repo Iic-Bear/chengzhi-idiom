@@ -5138,6 +5138,7 @@ let cachedRevealIdx = Math.floor(Math.random() * 4); // 缓存封面揭示位置
 let bookExpandState = { open: false, mode: null }; // null | 'learn' | 'review'
 let packContext = null; // 从卡包进入时记录：{ indices: [...IDIOMS index], pos: 0 }
 let detailBrowseMode = false; // 查阅模式：从全部卡册/搜索列表进入时，详情页"下一张"继续浏览典故而非进答题
+let detailReturnScreen = null; // 答题完成后的详情页返回首页；列表/收藏详情仍按导航栈返回
 
 // ═══ 卡册展开/收起（书本左右翻开/合上效果） ═══
 function openBookExpand(mode, clickedEl) {
@@ -6127,7 +6128,16 @@ function handleBack() {
   }
   packContext = null; // 清空卡包上下文
   detailBrowseMode = false; // 退出查阅模式
-  // 答题流程始终结束并回首页；详情页、统计列表按导航栈返回最近上一级。
+  // 答题完成后的典故页属于学习流程收尾，直接回首页，不能返回已结束的答题页。
+  if (state.screen === 'detail' && detailReturnScreen) {
+    const returnTarget = detailReturnScreen;
+    detailReturnScreen = null;
+    navStack = [];
+    showScreen(returnTarget, true);
+    setTimeout(renderReviewPreview, 50);
+    return;
+  }
+  // 其他详情页、统计列表按导航栈返回最近上一级。
   if (state.screen === 'guess') {
     navStack = [];
     showScreen('home', true);
@@ -6442,8 +6452,11 @@ function showScreen(name, isBack) {
     if (previousScreen) screenScrollPositions[previousName] = previousScreen.scrollTop || 0;
     pageScrollPositions[previousName] = window.scrollY || document.documentElement.scrollTop || 0;
   }
-  // 离开详情页即退出查阅模式（覆盖底部导航等所有切页路径）
-  if (name !== 'detail') detailBrowseMode = false;
+  // 离开详情页即退出查阅模式，并清理答题详情页的返回目标。
+  if (name !== 'detail') {
+    detailBrowseMode = false;
+    detailReturnScreen = null;
+  }
   // 非返回且非 tab 切换时，push 当前页面到栈
   if (!isBack && name !== state.screen) {
     // tab 切换（home/collect）清空栈
@@ -6756,6 +6769,7 @@ function startCard(index, forceReveal, skipGoalCheck, packIndices) {
   }
   // 记录卡包上下文（用于"下一张"按卡包顺序走）
   detailBrowseMode = false; // 进入答题流程即退出查阅模式
+  detailReturnScreen = null;
   if (packIndices && Array.isArray(packIndices)) {
     const pos = packIndices.indexOf(index);
     packContext = { indices: packIndices, pos: pos >= 0 ? pos : 0 };
@@ -6804,12 +6818,14 @@ function startCard(index, forceReveal, skipGoalCheck, packIndices) {
   // 初始化槽位数据（含 forceReveal 预填状态）
   const initSlots = idiom.chars.map((c, i) => (forceReveal === i) ? c : '');
   grid.dataset.slots = JSON.stringify(initSlots);
+  let prefillCardId = null;
   pool.forEach((ch, ci) => {
     const card = document.createElement('div');
     card.className = 'char-card';
-    // 如果 forceReveal 预填了此字，标记为已用
-    if (forceReveal !== undefined && ch === idiom.chars[forceReveal]) {
+    // 一个预选字只占用一张同字卡；候选池有多张同字卡时，其余仍可点击。
+    if (prefillCardId === null && forceReveal !== undefined && ch === idiom.chars[forceReveal]) {
       card.classList.add('used');
+      prefillCardId = card.id = 'cc-' + ci;
     }
     card.textContent = ch;
     card.id = 'cc-' + ci;
@@ -7462,6 +7478,9 @@ function openIdiomDetail(index, packIndices) {
 }
 
 function showDetail(index) {
+  // 从答题页自动进入的详情页，返回时结束整段学习并回首页。
+  // 从收藏、统计列表等页面进入时，仍由导航栈返回原列表。
+  if (state.screen !== 'detail') detailReturnScreen = state.screen === 'guess' ? 'home' : null;
   SFX.soft(); // 翻到新卡片
   state.current = index;
   const idiom = IDIOMS[index];
