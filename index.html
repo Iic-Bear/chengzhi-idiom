@@ -2892,7 +2892,7 @@ window.addEventListener('load', function() {
       <div class="yueli-rule-section">
         <h3>— 消耗成知 —</h3>
         <div class="yueli-rule-item">
-          <div class="yueli-rule-text"><strong>揭示</strong><br>随机揭示一张正确答案字卡（-3）</div>
+          <div class="yueli-rule-text"><strong>揭示</strong><br>随机揭示一张正确答案字卡（-2）</div>
         </div>
         <div class="yueli-rule-item">
           <div class="yueli-rule-text"><strong>查证字卡</strong><br>拖放大镜查证字卡（-1）</div>
@@ -2907,7 +2907,7 @@ window.addEventListener('load', function() {
           <div class="yueli-rule-text"><strong>提示文字</strong><br>复习时点击遮盖字揭示（-1）</div>
         </div>
         <div class="yueli-rule-item">
-          <div class="yueli-rule-text"><strong>验证失败</strong><br>答题卡验证答案错误（-2）</div>
+          <div class="yueli-rule-text"><strong>验证失败</strong><br>答题卡验证答案错误（-5）</div>
         </div>
       </div>
     </div>
@@ -5847,8 +5847,8 @@ function checkReviewGuess() {
     }, 500);
   } else {
     playFailSound();
-    spendYueliPenalty(2);
-    showYueliToast('验证失败，-2 成知');
+    spendYueliPenalty(5);
+    showYueliToast('验证失败，-5 成知');
     item.attempts++;
     scheduleReviewResult(item.index, 'again');
     // 同一张卡本轮最多重练一次，放在队尾；正式队列仍遵守 10 分钟到期时间。
@@ -5865,7 +5865,7 @@ function checkReviewGuess() {
       if (val[i] === c) { el.classList.remove('hidden'); el.classList.add('revealed', 'correct'); }
       else if (!el.classList.contains('correct')) { el.classList.add('wrong'); setTimeout(() => el.classList.remove('wrong'), 600); }
     });
-    // 失败教学闭环：同题连败 2 次后，槽位上方常驻拼音
+    // 失败教学闭环：同题连败 2 次后，未确认正确的槽位常驻拼音
     if (bumpFailStreak('R' + reviewState.currentIndex)) showFailPinyin(idiom);
   }
 }
@@ -7171,42 +7171,65 @@ function updateLearnBtnState() {
   }
 }
 
-// ── 失败教学闭环：同一题连续失败 2 次后，四个槽位上方常驻显示对应拼音 ──
-// 计数按「模式+题」记（L=学习 / R=复习），成功或换卡即重置；气泡为 sticky 常驻
+// ── 失败教学闭环：同一题连续失败 2 次后，未确认正确的槽位常驻显示对应拼音 ──
+// 计数按「模式+题」记（L=学习 / R=复习），成功或换卡即重置；气泡为 sticky 常驻。
+// 拼音固定对应槽位，不随用户试换的字卡变化，避免通过气泡变化反推正确答案。
+const FAIL_PINYIN_THRESHOLD = 2;
 const _failStreak = {};
 function bumpFailStreak(key) {
   _failStreak[key] = (_failStreak[key] || 0) + 1;
-  return _failStreak[key] >= 2;
+  return _failStreak[key] >= FAIL_PINYIN_THRESHOLD;
 }
 function resetFailStreak(key) { delete _failStreak[key]; clearStickyPinyinBubbles(); }
+function isConfirmedCorrectSlot(el, idiom, index) {
+  if (!el || !idiom || !idiom.chars) return false;
+  if (el.classList.contains('correct')) return true;
+  if (el.dataset.char !== idiom.chars[index]) return false;
+  // 仅已确认正确的字卡（预填、付费提示、已验证绿卡）放入正确槽位后停止拼音；
+  // 普通字卡即使碰巧正确，也不通过气泡变化泄露答案。
+  if (el.dataset.cardId === 'force' || el.dataset.cardId === 'hint') return true;
+  const card = document.getElementById(el.dataset.cardId || '');
+  return !!(card && card.classList.contains('cv-hinted'));
+}
 function showFailPinyin(idiom) {
   if (!idiom || !idiom.chars) return;
   const pyArr = String(idiom.pinyin || '').trim().split(/\s+/);
   for (let i = 0; i < 4; i++) {
     const el = document.getElementById('gc-' + i);
-    if (el) showPinyinBubble(el, pyArr[i] || '', true);
+    if (!el) continue;
+    // 只有已确认正确的槽位才停止拼音提示；单纯试换字卡不产生提示变化。
+    if (isConfirmedCorrectSlot(el, idiom, i)) {
+      delete el.dataset.pinyinHint;
+      const bubble = el.querySelector('.pinyin-bubble[data-sticky]');
+      if (bubble) bubble.remove();
+      continue;
+    }
+    el.dataset.pinyinHint = '1';
+    showPinyinBubble(el, pyArr[i] || '', true);
   }
 }
 
-// 槽位内容变化后，常驻拼音必须跟随当前汉字，而不是留在原坐标。
-// 兼容拖拽交换、撤回后重填、提示填入与答案揭示。
+// 槽位内容变化后，只恢复此前已启用的固定位置拼音；不得根据当前试换的字创建新提示。
+// 兼容拖拽交换、撤回后重填、提示填入与答案揭示，同时避免逐张试卡定位答案。
 function syncStickyPinyinBubbles() {
   const grid = document.getElementById('char-card-grid');
   if (!grid || !grid.classList.contains('active')) return;
-  // 只有同题连续失败两次、教学拼音已启用时才同步；普通填卡不得创建拼音。
-  if ((_failStreak['L' + state.current] || 0) < 2) return;
+  if ((_failStreak['L' + state.current] || 0) < FAIL_PINYIN_THRESHOLD) return;
   const idiom = IDIOMS[state.current];
   if (!idiom || !idiom.chars) return;
   const pyArr = String(idiom.pinyin || '').trim().split(/\s+/);
-  const pinyinByChar = {};
-  idiom.chars.forEach((ch, i) => {
-    if (!(ch in pinyinByChar)) pinyinByChar[ch] = pyArr[i] || '';
-  });
   for (let i = 0; i < 4; i++) {
     const el = document.getElementById('gc-' + i);
     if (!el) continue;
     let bubble = el.querySelector('.pinyin-bubble[data-sticky]');
-    const py = pinyinByChar[el.dataset.char];
+    if (isConfirmedCorrectSlot(el, idiom, i)) {
+      delete el.dataset.pinyinHint;
+      if (bubble) bubble.remove();
+      continue;
+    }
+    // 未启用过拼音的槽位保持无提示，普通填卡不会触发教学拼音。
+    if (el.dataset.pinyinHint !== '1') continue;
+    const py = pyArr[i] || '';
     if (!py) {
       if (bubble) bubble.remove();
     } else if (bubble) {
@@ -7246,15 +7269,15 @@ function checkGuess() {
       setTimeout(() => showDetail(state.current), 800);
     } else {
       playFailSound();
-      spendYueliPenalty(2);
-      showYueliToast('验证失败，-2 成知');
+      spendYueliPenalty(5);
+      showYueliToast('验证失败，-5 成知');
       let anyRight = false;
       idiom.chars.forEach((c, i) => {
         const el = document.getElementById('gc-' + i);
         if (slots[i] === c) { el.classList.add('correct'); anyRight = true; }
         else { el.classList.add('wrong'); setTimeout(() => el.classList.remove('wrong'), 600); }
       });
-      // 失败教学闭环：同题连败 2 次后，槽位上方常驻拼音
+      // 失败教学闭环：同题连败 2 次后，未确认正确的槽位常驻拼音
       if (bumpFailStreak('L' + state.current)) showFailPinyin(idiom);
     }
     return;
@@ -7279,15 +7302,15 @@ function checkGuess() {
     setTimeout(() => showDetail(state.current), 800);
   } else {
     playFailSound();
-    spendYueliPenalty(2);
-    showYueliToast('验证失败，-2 成知');
+    spendYueliPenalty(5);
+    showYueliToast('验证失败，-5 成知');
     let anyRight = false;
     idiom.chars.forEach((c, i) => {
       const el = document.getElementById('gc-' + i);
       if (val[i] === c) { el.classList.remove('hidden'); el.classList.add('revealed', 'correct'); anyRight = true; }
       else if (!el.classList.contains('correct')) { el.classList.add('wrong'); setTimeout(() => el.classList.remove('wrong'), 600); }
     });
-    // 失败教学闭环：同题连败 2 次后，槽位上方常驻拼音
+    // 失败教学闭环：同题连败 2 次后，未确认正确的槽位常驻拼音
     if (bumpFailStreak('L' + state.current)) showFailPinyin(idiom);
   }
 }
@@ -8163,7 +8186,7 @@ function renderEbbPreview(){
       _buttonsBound = true;
 
       // 揭示按钮：delegate 到 document，通过 .btn-hint 类匹配
-      // 统一行为：先检查有无可提示字卡，有才扣 3 成知，随机正确字卡变绿（学习/复习模式一致）
+      // 统一行为：先检查有无可提示字卡，有才扣 2 成知，随机正确字卡变绿（学习/复习模式一致）
       // 字频记账：每个字最多揭示「答案需要的张数」——已填入槽位的卡、已揭示变绿的卡都算消耗，
       // 避免池中有重复字卡（混淆成语共享字）时把同一个字重复揭示多张
       document.addEventListener('click', function(e) {
@@ -8199,7 +8222,7 @@ function renderEbbPreview(){
           showYueliToast('没有可以提示的字卡了');
           return;
         }
-        var ok = spendYueli(3);
+        var ok = spendYueli(2);
         if (!ok) {
           showFeedback('成知不足！完成复习目标可获得成知奖励', 'error');
           return;
