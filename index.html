@@ -288,6 +288,52 @@ window.addEventListener('load', function() {
     pointer-events: none;
   }
   .yueli-mask.open { visibility: visible; opacity: 1; pointer-events: auto; }
+
+  /* ── 成知不足恢复面板 ── */
+  .yueli-recovery-mask {
+    position: fixed; inset: 0; z-index: 9400;
+    background: rgba(26,18,9,0.38); backdrop-filter: blur(4px);
+    display: flex; align-items: center; justify-content: center;
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .28s ease, visibility .28s;
+  }
+  .yueli-recovery-mask.open { opacity: 1; visibility: visible; pointer-events: auto; }
+  .yueli-recovery-dialog {
+    width: min(90vw, 350px);
+    background: var(--manila); border: var(--border-hvy) solid var(--ink);
+    border-radius: 8px; box-shadow: var(--shadow);
+    padding: 24px 22px 20px; text-align: center;
+    transform: translateY(16px) scale(.96);
+    transition: transform .3s cubic-bezier(.22,1,.36,1);
+  }
+  .yueli-recovery-mask.open .yueli-recovery-dialog { transform: translateY(0) scale(1); }
+  .yueli-recovery-icon {
+    width: 52px; height: 52px; margin: 0 auto 12px;
+    display: flex; align-items: center; justify-content: center;
+    border: var(--border-w) solid var(--ink); border-radius: 50%;
+    background: var(--manila-lt);
+  }
+  .yueli-recovery-icon svg { width: 34px; height: 34px; display: block; }
+  .yueli-recovery-title {
+    font-family: var(--font-title); font-size: 19px; font-weight: 900;
+    letter-spacing: .06em; margin-bottom: 8px;
+  }
+  .yueli-recovery-note {
+    font-size: 12px; color: var(--ink-light); line-height: 1.7;
+    margin-bottom: 18px;
+  }
+  .yueli-recovery-actions { display: flex; flex-direction: column; gap: 10px; }
+  .yueli-recovery-btn {
+    width: 100%; padding: 11px 12px; font-family: var(--font-body);
+    font-size: 14px; font-weight: 700;
+    border: var(--border-w) solid var(--ink); border-radius: var(--radius);
+    cursor: pointer; transition: transform .15s ease, background .15s ease;
+  }
+  .yueli-recovery-btn:active { transform: scale(.97); }
+  .yueli-recovery-btn.primary { background: var(--ink); color: var(--manila-lt); }
+  .yueli-recovery-btn.secondary { background: var(--manila-lt); color: var(--ink-mid); }
+  .yueli-recovery-btn .reward { color: #F0C060; margin-left: 4px; }
+
   /* 等级经验面板 */
   .level-panel {
     position: fixed; top: 0; left: 50%; transform: translateX(-50%) translateY(-30px) scale(0.96);
@@ -2907,8 +2953,23 @@ window.addEventListener('load', function() {
           <div class="yueli-rule-text"><strong>提示文字</strong><br>复习时点击遮盖字揭示（-1）</div>
         </div>
         <div class="yueli-rule-item">
-          <div class="yueli-rule-text"><strong>验证失败</strong><br>答题卡验证答案错误（-5）</div>
+          <div class="yueli-rule-text"><strong>验证失败</strong><br>学习答题卡验证错误（-5）；复习答题卡不扣成知</div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 成知不足恢复面板 -->
+  <div class="yueli-recovery-mask" id="yueli-recovery-mask" onclick="if(event.target===this)continueLearningWithoutYueliPrompt()">
+    <div class="yueli-recovery-dialog" role="dialog" aria-modal="true" aria-labelledby="yueli-recovery-title">
+      <span class="yueli-recovery-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="13.5" r="8" class="yueli-fruit" fill="#E86A33" stroke="none"/><path d="M12 5.5c0-1.5 1-3 2-3.5 0.8-0.5 1.3-0.2 1.2 0.5s-0.5 2-1.2 2.8c-0.5 0.6-1.2 0.8-2 0.5-0.8-0.3-1-1.2-1-1.8z" class="yueli-leaf" fill="#4CAF50" stroke="none"/></svg>
+      </span>
+      <h2 class="yueli-recovery-title" id="yueli-recovery-title">成知不足</h2>
+      <p class="yueli-recovery-note">学习与复习仍可继续，拼音教学提示不受影响。</p>
+      <div class="yueli-recovery-actions">
+        <button type="button" class="yueli-recovery-btn primary" id="yueli-recovery-review-btn" onclick="startYueliRecoveryReview()">去完成首次复习<span class="reward">+50</span></button>
+        <button type="button" class="yueli-recovery-btn secondary" onclick="continueLearningWithoutYueliPrompt()">继续学习</button>
       </div>
     </div>
   </div>
@@ -4657,29 +4718,58 @@ function renderWeekCheckin() {
   }
 }
 
+let _yueliRecoveryDismissed = false; // 当前卡内选择“继续学习”后，暂不再弹出成知不足面板
+
+function hasCompletedFirstReview() {
+  const log = loadReviewLog();
+  return Object.values(log).some(record => {
+    if (!record || Number(record.reviewCount) <= 0) return false;
+    // 失败也会写入复习记录，但不算完成首次复习；成功或困难通过才算。
+    return !record.lastResult || record.lastResult !== 'again';
+  });
+}
+
+function canShowFirstReviewRecovery() {
+  if (hasCompletedFirstReview()) return false;
+  const daily = loadDaily();
+  const today = daily[getTodayKey()];
+  if (today && today.reviewRewardGiven) return false;
+  return getDueReviewList().length > 0;
+}
+
+function showYueliRecoveryPanel() {
+  if (_yueliRecoveryDismissed) return;
+  const mask = document.getElementById('yueli-recovery-mask');
+  const reviewBtn = document.getElementById('yueli-recovery-review-btn');
+  if (!mask || !reviewBtn) return;
+  // 只有从未完成复习、今天尚未领取奖励且确有到期复习卡时，才展示 +50 入口。
+  reviewBtn.style.display = canShowFirstReviewRecovery() ? '' : 'none';
+  mask.classList.add('open');
+}
+
+function closeYueliRecoveryPanel() {
+  const mask = document.getElementById('yueli-recovery-mask');
+  if (mask) mask.classList.remove('open');
+}
+
+function continueLearningWithoutYueliPrompt() {
+  _yueliRecoveryDismissed = true;
+  closeYueliRecoveryPanel();
+}
+
+function startYueliRecoveryReview() {
+  closeYueliRecoveryPanel();
+  _yueliRecoveryDismissed = false;
+  startReview();
+}
+
 function spendYueli(amount) {
   const data = loadYueli();
   if (data.balance < amount) {
-    // 余额不足
-    // 如果未登录，并且没有提示过，则弹出登录界面
-    // 注意：currentUser 是登录 IIFE 的闭包变量，必须读 window 镜像，否则 ReferenceError 导致查证镜无法回弹
-    if (!window.currentUser && !data.yueliPrompted) {
-      data.yueliPrompted = true;
-      saveYueli(data);
-      setTimeout(function() {
-        window.toggleLoginDialog(true);
-      }, 500);
-      showFeedback('成知不足！注册登录可获得更多成知', 'error');
-    }
+    showYueliRecoveryPanel();
     return false;
   }
   data.balance -= amount;
-  
-  // 如果余额变为0，重置提示标记（以便下次余额为0时再次提示）
-  if (data.balance === 0) {
-    data.yueliPrompted = false;
-  }
-  
   saveYueli(data);
   refreshYueliUI('flash');
   showYueliFloat(-amount);
@@ -4695,15 +4785,13 @@ function spendYueliPenalty(amount) {
   if (data.balance <= 0) return;
   const cost = Math.min(data.balance, amount);
   data.balance -= cost;
-  if (data.balance === 0) {
-    data.yueliPrompted = false;  // 与 spendYueli 一致：清零后重置提示标记
-  }
   saveYueli(data);
   refreshYueliUI('flash');
   showYueliFloat(-cost);
 }
 
 function gainYueli(amount, reason) {
+  if (amount > 0) _yueliRecoveryDismissed = false;
   const data = loadYueli();
   data.balance += amount;
   saveYueli(data);
@@ -5707,6 +5795,7 @@ function startReviewCard() {
   const item = list[currentIndex];
   const idiom = IDIOMS[item.index];
   resetFailStreak('R' + currentIndex); // 换新题：清失败连击与常驻拼音气泡
+  _yueliRecoveryDismissed = false; // 新复习卡恢复成知不足提示
 
   // 更新序号显示
   const plan = loadPlan();
@@ -5765,10 +5854,7 @@ function startReviewCard() {
     el.onclick = function(e) {
       e.stopPropagation();
       if (this.classList.contains('hidden')) {
-        if (!spendYueli(1)) {
-          showFeedback('成知不足！完成复习目标可获得成知奖励', 'error');
-          return;
-        }
+        if (!spendYueli(1)) return;
         this.classList.remove('hidden');
         this.classList.add('revealed');
         reviewState.list[reviewState.currentIndex].assisted = true;
@@ -5847,8 +5933,7 @@ function checkReviewGuess() {
     }, 500);
   } else {
     playFailSound();
-    spendYueliPenalty(5);
-    showYueliToast('验证失败，-5 成知');
+    // 复习答题卡验证失败不扣成知，只调整复习节奏并进入教学提示。
     item.attempts++;
     scheduleReviewResult(item.index, 'again');
     // 同一张卡本轮最多重练一次，放在队尾；正式队列仍遵守 10 分钟到期时间。
@@ -6788,6 +6873,7 @@ function startCard(index, forceReveal, skipGoalCheck, packIndices) {
 
   state.current = index; state.hintRevealed = 0;
   resetFailStreak('L' + index); // 换新题：清失败连击与常驻拼音气泡
+  _yueliRecoveryDismissed = false; // 新学习卡恢复成知不足提示
   const idiom = IDIOMS[index];
   const plan = loadPlan();
   const todayLearned = getTodayLearnedCount();
@@ -8058,8 +8144,7 @@ function renderEbbPreview(){
 
       var ok = spendYueli(1);
       if (!ok) {
-        snapBack(); // 先回弹（与正常查证一致），再提示
-        showFeedback('成知不足，无法查验', 'error');
+        snapBack(); // 先回弹（与正常查证一致）
         return;
       }
 
@@ -8093,8 +8178,7 @@ function renderEbbPreview(){
     if (clueEl && !clueEl.classList.contains('revealed')) {
       var ok = spendYueli(2);
       if (!ok) {
-        snapBack(); // 先回弹（与正常查证一致），再提示
-        showFeedback('成知不足，无法查验', 'error');
+        snapBack(); // 先回弹（与正常查证一致）
         return;
       }
       clueEl.classList.add('revealed');
@@ -8124,10 +8208,7 @@ function renderEbbPreview(){
     var el = e.target && e.target.closest ? e.target.closest('.clue-zone') : null;
     if (!el || el.classList.contains('revealed')) return;
     var ok = spendYueli(2);
-    if (!ok) {
-      showFeedback('成知不足，无法查验', 'error');
-      return;
-    }
+    if (!ok) return;
     el.classList.add('revealed');
     playHintSound();
     showYueliToast('已查证线索');
@@ -8223,10 +8304,7 @@ function renderEbbPreview(){
           return;
         }
         var ok = spendYueli(2);
-        if (!ok) {
-          showFeedback('成知不足！完成复习目标可获得成知奖励', 'error');
-          return;
-        }
+        if (!ok) return;
         playHintSound();
         pillPop(btn);
         var pick = candidates[Math.floor(Math.random() * candidates.length)];
@@ -8253,10 +8331,7 @@ function renderEbbPreview(){
           return;
         }
         var ok = spendYueli(1);
-        if (!ok) {
-          showFeedback('成知不足！完成复习目标可获得成知奖励', 'error');
-          return;
-        }
+        if (!ok) return;
         playHintSound();
         pillPop(btn);
         var pick = candidates[Math.floor(Math.random() * candidates.length)];
