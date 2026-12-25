@@ -7259,7 +7259,7 @@ function updateLearnBtnState() {
 
 // ── 失败教学闭环：同一题连续失败 2 次后，未确认正确的槽位常驻显示对应拼音 ──
 // 计数按「模式+题」记（L=学习 / R=复习），成功或换卡即重置；气泡为 sticky 常驻。
-// 拼音固定对应槽位，不随用户试换的字卡变化，避免通过气泡变化反推正确答案。
+// 拼音固定对应槽位，不随试换字变化；但换成错误字或撤回后立即取消该槽位拼音。
 const FAIL_PINYIN_THRESHOLD = 2;
 const _failStreak = {};
 function bumpFailStreak(key) {
@@ -7267,10 +7267,23 @@ function bumpFailStreak(key) {
   return _failStreak[key] >= FAIL_PINYIN_THRESHOLD;
 }
 function resetFailStreak(key) { delete _failStreak[key]; clearStickyPinyinBubbles(); }
+// 槽位换卡后，绿色与拼音都必须以「当前字卡是否仍属于该位置」为准。
+// 绿色不再沿用撤回前的状态；试换到错误字时立即取消该槽位的常驻拼音。
+function refreshSlotTeachingState(el, idiom, index) {
+  if (!el || !idiom || !idiom.chars) return;
+  const matchesAnswer = !!el.dataset.char && el.dataset.char === idiom.chars[index];
+  if (!matchesAnswer) {
+    el.classList.remove('correct');
+    delete el.dataset.pinyinHint;
+    const bubble = el.querySelector('.pinyin-bubble[data-sticky]');
+    if (bubble) bubble.remove();
+  }
+  return matchesAnswer;
+}
 function isConfirmedCorrectSlot(el, idiom, index) {
   if (!el || !idiom || !idiom.chars) return false;
+  if (!refreshSlotTeachingState(el, idiom, index)) return false;
   if (el.classList.contains('correct')) return true;
-  if (el.dataset.char !== idiom.chars[index]) return false;
   // 仅已确认正确的字卡（预填、付费提示、已验证绿卡）放入正确槽位后停止拼音；
   // 普通字卡即使碰巧正确，也不通过气泡变化泄露答案。
   if (el.dataset.cardId === 'force' || el.dataset.cardId === 'hint') return true;
@@ -7295,18 +7308,23 @@ function showFailPinyin(idiom) {
   }
 }
 
-// 槽位内容变化后，只恢复此前已启用的固定位置拼音；不得根据当前试换的字创建新提示。
-// 兼容拖拽交换、撤回后重填、提示填入与答案揭示，同时避免逐张试卡定位答案。
+// 槽位内容变化后，先清理不再匹配的绿色与拼音，再恢复仍匹配的固定位置拼音。
+// 兼容拖拽交换、撤回后重填、提示填入与答案揭示；错误试换字不会保留或新建提示。
 function syncStickyPinyinBubbles() {
   const grid = document.getElementById('char-card-grid');
   if (!grid || !grid.classList.contains('active')) return;
-  if ((_failStreak['L' + state.current] || 0) < FAIL_PINYIN_THRESHOLD) return;
   const idiom = IDIOMS[state.current];
   if (!idiom || !idiom.chars) return;
+  // 换卡状态清理不受失败次数限制：即使尚未触发拼音，也必须撤掉旧绿色。
+  for (let i = 0; i < 4; i++) {
+    refreshSlotTeachingState(document.getElementById('gc-' + i), idiom, i);
+  }
+  if ((_failStreak['L' + state.current] || 0) < FAIL_PINYIN_THRESHOLD) return;
   const pyArr = String(idiom.pinyin || '').trim().split(/\s+/);
   for (let i = 0; i < 4; i++) {
     const el = document.getElementById('gc-' + i);
     if (!el) continue;
+    refreshSlotTeachingState(el, idiom, i);
     let bubble = el.querySelector('.pinyin-bubble[data-sticky]');
     if (isConfirmedCorrectSlot(el, idiom, i)) {
       delete el.dataset.pinyinHint;
