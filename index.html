@@ -3570,7 +3570,7 @@ function renderSearchResults(query) {
     // 无搜索词时显示全部成语，最多先显示50条
     const list = IDIOMS.slice(0, 50);
     stats.textContent = '共 ' + IDIOMS.length + ' 个成语';
-    box.innerHTML = list.map(idiom => buildSearchCard(idiom)).join('');
+    box.innerHTML = list.map((idiom, index) => buildSearchCard(idiom, index)).join('');
     if (IDIOMS.length > 50) {
       box.innerHTML += '<div class="search-empty">输入关键词缩小范围</div>';
     }
@@ -3598,16 +3598,17 @@ function renderSearchResults(query) {
     box.innerHTML = '<div class="search-empty">未找到相关成语</div>';
     return;
   }
-  box.innerHTML = results.map(idiom => buildSearchCard(idiom)).join('');
+  box.innerHTML = results.map(idiom => buildSearchCard(idiom, IDIOMS.indexOf(idiom))).join('');
 }
 function escapeHtml(s) {
   if (!s) return '';
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
-function buildSearchCard(idiom) {
+function buildSearchCard(idiom, index) {
   const charsHtml = idiom.chars.map(c => '<span class="list-char">' + escapeHtml(c) + '</span>').join('');
   const hint = idiom.short || idiom.meaning || '';
-  return '<div class="list-card" onclick="closeSearch();openIdiomDetail(' + idiom.id + ')">' +
+  // 详情函数接收数组下标，而 idiom.id 是业务 ID，两者不能混用。
+  return '<div class="list-card" onclick="closeSearch();openIdiomDetail(' + index + ')">' +
     '<div class="list-card-chars">' + charsHtml + '</div>' +
     '<div class="list-card-meta"><div class="list-card-tag">' + escapeHtml(idiom.pinyin || '') + '</div>' +
     '<div class="list-card-hint">' + escapeHtml(hint) + '</div></div></div>';
